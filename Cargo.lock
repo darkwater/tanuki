@@ -811,7 +811,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-util",
- "serde_json",
+ "serde",
  "tanuki-protocol",
  "thiserror",
  "tokio",

@@ -1,0 +1,50 @@
+# Tanuki
+
+> [!IMPORTANT]
+>
+> **Vibe meter**: I'm designing the API and how the system should work but the
+> code is AI-written.
+
+Tanuki is a personal automation broker in the style of D-Bus/varlink.
+Clients provide **interfaces** (such as `tanuki.on_off`) on **entities** (such
+as `living_room.ceiling_lamp`); other clients subscribe to their properties
+and events and call their methods. It's for smart home devices as well as
+computers and phones (continuity features like a shared clipboard).
+
+This is a new incarnation; earlier ones live on the `mqtt-like` (topic tree)
+and `code-first` branches. See [docs/spec.md](docs/spec.md) for the model and
+the decisions so far.
+
+## Layout
+
+- `tanuki-protocol/` — wire messages, names, values and codecs
+  (`no_std` + `alloc`; MessagePack needs `std`)
+- `tanuki/` — server: a synchronous core plus its owning task and the
+  WebSocket layer
+
+The client library, the `#[tanuki::interface]` macro and the `tanuki.*`
+interface crate are designed but not built yet.
+
+## Run
+
+```sh
+cargo run -p tanuki        # listens on 127.0.0.1:5167; set TANUKI_LISTEN to change
+```
+
+Connect a WebSocket to `/ws`. The first frame is the handshake; a text frame
+selects JSON and a binary frame MessagePack for everything the server sends:
+
+```json
+{"hello": {"client": "desk script"}}
+{"subscribe": {"request": 1, "subscription": 1, "query": {}}}
+{"provide": {"request": 2, "key": {"entity": "desk", "interface": "tanuki.on_off"}, "properties": {"on": true}}}
+```
+
+## Checks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknown-none-elf
+```

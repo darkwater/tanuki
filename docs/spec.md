@@ -250,6 +250,25 @@ enum ServerMessage {
   outbox disconnects that slow client. A timeout for a finished call is
   ignored.
 
+### Runtime and connections
+
+**Provisional values**, chosen for the first implementation; none of them is
+a protocol decision.
+
+- WebSocket path: `GET /ws`. Default listen address `127.0.0.1:5167`
+  (`TANUKI_LISTEN`).
+- Input channel capacity 1024; per-session outbox capacity 1024. A full
+  outbox disconnects that client.
+- Handshake timeout 10 s; server ping every 20 s; a peer sending no frame
+  at all for 60 s is dropped.
+- Close codes: 1008 (policy violation) for a missing, late or non-data
+  handshake; 1007 (invalid payload) for an undecodable handshake or message;
+  1001 (going away) when the server ends the connection (slow client,
+  shutdown). Reason texts are truncated to 123 bytes.
+- After the reader stops, the writer gets 5 s to send its Close frame
+  before it is aborted. After a shutdown signal, connections get 5 s to wind
+  down.
+
 ## Code layout
 
 **Decided.**
