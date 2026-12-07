@@ -42,6 +42,22 @@ convention.
   - **Methods:** calls from other clients, routed to the provider, which
     replies. This is how clients write to or command an interface.
 - In Rust this maps to: struct properties, enum events, trait/impl methods.
+  An interface is declared as a trait; a provider implements that trait and
+  updates its properties through a handle it holds:
+
+  ```rust
+  #[tanuki::interface(name = "tanuki.on_off", properties = OnOffProperties, events = !)]
+  pub trait OnOff {
+      async fn set(&self, on: bool);
+  }
+
+  impl OnOff for HueLamp {
+      async fn set(&self, on: bool) {
+          self.hue.set_on(self.id, on).await;
+          self.on_off.update(|p| p.on = on);
+      }
+  }
+  ```
 - There is no atomicity across interfaces. `tanuki.light.set()` may also turn
   the lamp on although on/off belongs to `tanuki.on_off`; the provider updates
   `light` before `on_off` and brief inconsistency is accepted.
@@ -58,8 +74,10 @@ convention.
 - Properties are retained when the provider disconnects.
 - No pending intents: there is no retained "desired" member kind (the
   `mqtt-like` 2×2 instant/retained × input/output matrix is dropped).
-- Partial implementations are allowed. Unimplemented methods return a generic
-  `NotImplemented` error.
+- **Open:** partial implementations. Earlier idea: unimplemented methods
+  return a generic `NotImplemented` error. Current proposal for the first
+  version: no such mechanism; a provider ignores (and logs) requests it can't
+  honour, and its properties keep reporting the truth.
 
 **Open:** how an offline instance is shown to consumers; whether a different
 client may take over an offline instance; what survives a server restart.
@@ -71,8 +89,10 @@ client may take over an offline instance; what survives a server restart.
 - Provider-side method implementations may be infallible ("this method can't
   error").
 - Every method call returns a result to the caller, because calls can always
-  fail for reasons outside the method (connection lost, provider offline, not
-  implemented, ...).
+  fail for reasons outside the method (connection lost, provider offline, ...).
+- Results are nested rather than merged: an infallible method returns
+  `Result<T, CallError>` to the caller, a method declaring a domain error `E`
+  returns `Result<Result<T, E>, CallError>`.
 
 ## Entity metadata
 
