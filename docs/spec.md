@@ -136,7 +136,35 @@ convention.
   logged and ignored. The client library relies on this instead of keeping
   its own timers.
 
-## Errors
+## Subscriptions
+
+**Decided.**
+
+- A connection can hold several independent subscriptions, each with its own
+  ID, initial snapshot and change stream. Overlapping subscriptions each
+  receive the same change. A subscription ends on unsubscribe or when the
+  connection closes.
+- A subscription has one query; its conditions are ANDed. OR is done by
+  opening several subscriptions and joining the streams in the client.
+
+  ```rust
+  enum Selector<T> { Any, Equals(T), OneOf(Vec<T>) }  // more operators when needed
+  struct Query { entity: Selector<EntityId>, interface: Selector<InterfaceName> }
+  ```
+  Metadata selectors are intended to join the query later.
+- A subscription starts with a snapshot of all matching instances, then
+  receives changes without a gap in between. Every change carries the whole
+  instance; removals and events are separate changes:
+
+  ```rust
+  enum Change {
+      Instance { key: InstanceKey, instance: Instance },
+      Removed { key: InstanceKey },
+      Event { key: InstanceKey, event: Value },
+  }
+  ```
+- Subscriptions deliver both instance changes and events.
+
 
 **Decided.**
 
