@@ -271,7 +271,20 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
                |(on_off, light)| HueLamp { hue, id, on_off, light })
       .await?;
   ```
-- Calls to a provider are handled concurrently, each in its own task.
+- Calls to a provider are handled concurrently.
+- Starting a client starts the task that owns its connection. `provide` keeps
+  an `Arc` of the implementation to serve incoming calls and returns another to
+  the caller, who is free to use the handles in it for other things.
+- No automatic reconnect in the first version: when the connection drops,
+  pending requests fail with `CallError::Connection`, handles return errors and
+  the client reports that it closed. Reconnecting (re-providing with the last
+  sent properties, re-subscribing) can be added later; routing state lives in
+  the shared client state, not in the connection task, to keep that possible.
+- **Requirement, design open:** the client must eventually be usable on
+  embedded devices such as an ESP32. Likely `no_std` + `alloc` with a dedicated
+  Embassy task, and/or relatively ergonomic low-level primitives. Keep
+  `tanuki-protocol` `no_std` + `alloc` compatible, and don't tie the client's
+  core logic to Tokio where avoiding it is cheap.
 
 ## Errors
 
