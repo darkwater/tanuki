@@ -1,0 +1,20 @@
+[package]
+name = "tanuki-protocol"
+description = "Tanuki wire messages, names and values"
+edition.workspace = true
+version.workspace = true
+
+[features]
+default = ["std"]
+std = ["serde/std", "serde_json/std", "jiff/std", "dep:rmp-serde"]
+
+[dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+jiff = { version = "1.1.0", default-features = false, features = ["alloc", "serde"] }
+rmp-serde = { version = "1.3.1", optional = true }
+serde = { version = "1.0.229", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["alloc", "float_roundtrip"] }
+thiserror = { version = "2.0.21", default-features = false }
+
+[lints]
+workspace = true

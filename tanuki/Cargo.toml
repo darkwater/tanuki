@@ -1,0 +1,21 @@
+[package]
+name = "tanuki"
+description = "Tanuki server"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+tanuki-protocol = { path = "../tanuki-protocol" }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tokio-tungstenite = "0.30.0"
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+[toolchain]
+channel = "nightly-2026-10-01"
+components = ["clippy", "rustfmt"]
+targets = ["riscv32imac-unknown-none-elf"]
+profile = "minimal"

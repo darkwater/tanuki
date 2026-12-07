@@ -177,13 +177,29 @@ convention.
 - Subscription IDs are chosen by the client; a duplicate is an error.
 - Values are dynamic: `Null | Bool | Int(i64) | Float(f64) | String | Bytes |
   List | Map<String, Value>`.
+- Provisional encoding details (chosen during implementation):
+  - Message enums are externally tagged: `{"provide": {"request": 1, ...}}`.
+    Internal tagging (`{"type": "provide", ...}`) makes Serde buffer the
+    message, which broke MessagePack bytes in `mqtt-like` and needed
+    hand-written decoders there.
+  - The first message is a separate `Handshake::Hello { client }`; later
+    messages are `ClientMessage`s, so a second hello is simply not a valid
+    message. The hello frame's type (text/binary) picks the codec for
+    everything the server sends; client frames may use either.
+  - `Subscribe` and `Unsubscribe` also carry a `RequestId` and are answered
+    with `Done` (for `Subscribe`, after its `Snapshot`).
+  - JSON carries bytes as `{"$bytes": "<base64>"}`; MessagePack uses native
+    binary and encodes structs as maps with field names.
+  - Call timeouts are given as `timeout_ms`.
+  - Results are serde's `{"Ok": ...}` / `{"Err": ...}`.
 - Provisional ID syntax: `EntityId` and `InterfaceName` are `[a-z0-9_]+`
   segments joined by `.` (the dot is convention only for now); `MethodName` is
   one such segment; `ClientName` is any nonempty text (attribution only).
 
 ```rust
+enum Handshake { Hello { client: ClientName } }   // first message only
+
 enum ClientMessage {
-    Hello       { client: ClientName },
     Provide     { request: RequestId, key: InstanceKey, properties: Value },
     Update      { request: RequestId, key: InstanceKey, properties: Value },
     Emit        { request: RequestId, key: InstanceKey, event: Value },
@@ -191,8 +207,8 @@ enum ClientMessage {
     Remove      { request: RequestId, key: InstanceKey },
     Call        { request: RequestId, key: InstanceKey, method: MethodName, args: Value, timeout: Option<Duration> },
     Return      { call: CallId, result: Result<Value, CallError> },
-    Subscribe   { subscription: SubscriptionId, query: Query },
-    Unsubscribe { subscription: SubscriptionId },
+    Subscribe   { request: RequestId, subscription: SubscriptionId, query: Query },
+    Unsubscribe { request: RequestId, subscription: SubscriptionId },
 }
 
 enum ServerMessage {
