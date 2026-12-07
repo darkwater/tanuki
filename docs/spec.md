@@ -77,8 +77,13 @@ convention.
 
 **Decided.**
 
-- One provider per (entity, interface). Providing an interface instance that
-  another client currently provides is an error.
+- One provider per (entity, interface). Providing always succeeds and takes
+  over the instance; the new provider's initial properties replace the old
+  ones. Taking over from an online provider, or from a provider with a
+  different client name, is logged as a warning. (This replaces an earlier
+  decision that providing an online instance is an error: a restarting
+  provider must not be locked out by its own half-dead previous connection.)
+  The displaced online session is told it lost the instance.
 - Properties are retained when the provider disconnects.
 - No pending intents: there is no retained "desired" member kind (the
   `mqtt-like` 2×2 instant/retained × input/output matrix is dropped).
@@ -104,10 +109,7 @@ convention.
 - An instance goes offline when its provider's session ends, or when the
   provider explicitly marks it offline while staying connected (e.g. a bridge
   lost contact with the device). Its properties are kept.
-- Anyone may provide an offline instance; the new provider's initial
-  properties replace the old ones. A different client name than the previous
-  provider is logged as a warning. Providing an online instance is an error.
-  A one-off script (e.g. a phone posting its battery level) can provide,
+- A one-off script (e.g. a phone posting its battery level) can provide,
   update and disconnect, leaving an offline instance with its last properties.
 - Instances are removed explicitly: the online provider may remove its own
   instance, and any client may remove an offline instance (e.g. a leftover,
