@@ -116,6 +116,26 @@ convention.
   providers provide again. Keep persistence in mind: saving the registry and
   restoring every instance as offline is the intended later addition.
 
+## Method calls
+
+**Decided.**
+
+- A caller sends a call (entity, interface, method, named arguments as a
+  map). The server looks up the online provider, records a pending call under
+  a server-assigned call ID and forwards it. The provider returns a result,
+  which the server forwards to the caller.
+- The server doesn't know domain errors: a method returning `Result<T, E>`
+  serializes that whole result as its opaque return value.
+- A pending call belongs to the provider's session, not to the instance:
+  marking the instance offline or removing it doesn't fail the call; the
+  provider's session ending does (`ProviderGone`). If the caller disconnects,
+  its pending calls are dropped and late returns are logged and ignored.
+- The server enforces call timeouts. The caller may give a timeout per call;
+  otherwise a server default applies (provisional: 30 s). On expiry the
+  caller gets `Timeout` and the pending call is dropped; a late return is
+  logged and ignored. The client library relies on this instead of keeping
+  its own timers.
+
 ## Errors
 
 **Decided.**
@@ -127,6 +147,21 @@ convention.
 - Results are nested rather than merged: an infallible method returns
   `Result<T, CallError>` to the caller, a method declaring a domain error `E`
   returns `Result<Result<T, E>, CallError>`.
+- `CallError` is one enum shared by the wire and the client library. Variants
+  only the client library produces are skipped by serde:
+
+  ```rust
+  enum CallError {
+      NotProvided,
+      ProviderOffline { since: Timestamp },
+      ProviderGone,
+      Timeout,
+      UnknownMethod,
+      InvalidArguments(String),
+      #[serde(skip)]
+      Connection(ConnectionError),
+  }
+  ```
 
 ## Entity metadata
 
