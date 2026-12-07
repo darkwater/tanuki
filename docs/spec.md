@@ -167,6 +167,74 @@ convention.
   ```
 - Subscriptions deliver both instance changes and events.
 
+## Wire protocol
+
+**Decided** (shape; names may still change).
+
+- WebSocket; text frames carry JSON, binary frames MessagePack.
+- Every client request carries a client-chosen `RequestId` and gets exactly
+  one answer: `Done` for registry operations, `Reply` for calls.
+- Subscription IDs are chosen by the client; a duplicate is an error.
+- Values are dynamic: `Null | Bool | Int(i64) | Float(f64) | String | Bytes |
+  List | Map<String, Value>`.
+- Provisional ID syntax: `EntityId` and `InterfaceName` are `[a-z0-9_]+`
+  segments joined by `.` (the dot is convention only for now); `MethodName` is
+  one such segment; `ClientName` is any nonempty text (attribution only).
+
+```rust
+enum ClientMessage {
+    Hello       { client: ClientName },
+    Provide     { request: RequestId, key: InstanceKey, properties: Value },
+    Update      { request: RequestId, key: InstanceKey, properties: Value },
+    Emit        { request: RequestId, key: InstanceKey, event: Value },
+    SetOffline  { request: RequestId, key: InstanceKey },
+    Remove      { request: RequestId, key: InstanceKey },
+    Call        { request: RequestId, key: InstanceKey, method: MethodName, args: Value, timeout: Option<Duration> },
+    Return      { call: CallId, result: Result<Value, CallError> },
+    Subscribe   { subscription: SubscriptionId, query: Query },
+    Unsubscribe { subscription: SubscriptionId },
+}
+
+enum ServerMessage {
+    Welcome  { session: SessionId },
+    Done     { request: RequestId, result: Result<(), OpError> },
+    Reply    { request: RequestId, result: Result<Value, CallError> },
+    Invoke   { call: CallId, key: InstanceKey, method: MethodName, args: Value },
+    Revoked  { key: InstanceKey, by: ClientName },
+    Snapshot { subscription: SubscriptionId, instances: Vec<(InstanceKey, Instance)> },
+    Change   { subscription: SubscriptionId, change: Change },
+}
+```
+
+## Server structure
+
+**Decided.**
+
+- The server's state lives in a synchronous `Core` (registry, pending calls,
+  subscriptions, sessions) with no async, sockets or clock inside. It takes
+  the current time as an argument and returns effects instead of performing
+  them:
+
+  ```rust
+  enum Effect {
+      Send { to: SessionId, message: ServerMessage },
+      ArmTimeout { call: CallId, after: Duration },
+  }
+  impl Core {
+      fn connect(&mut self, client: ClientName) -> SessionId;
+      fn handle(&mut self, now: Timestamp, session: SessionId, msg: ClientMessage, fx: &mut Vec<Effect>);
+      fn disconnect(&mut self, now: Timestamp, session: SessionId, fx: &mut Vec<Effect>);
+      fn call_timed_out(&mut self, call: CallId, fx: &mut Vec<Effect>);
+  }
+  ```
+- One task owns the `Core`. Connection tasks forward everything into its
+  single input channel (connect, message, disconnect; spawned timers send call
+  timeouts) and receive messages through their own bounded outbox. Inputs are
+  handled one at a time, which gives ordering and gap-free snapshots. A full
+  outbox disconnects that slow client. A timeout for a finished call is
+  ignored.
+
+## Errors
 
 **Decided.**
 
