@@ -258,6 +258,7 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   succeeded. `provide` therefore takes a closure that receives the handle and
   builds the implementation.
 
+## Errors
 
 **Decided.**
 
