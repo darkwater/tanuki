@@ -251,12 +251,27 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
 **Decided.**
 
 - Providing gives a cloneable handle per interface instance (`Provided<I>`)
-  with `update(|p| ..)`, `set(props)`, `emit(event)`, `set_offline()`,
-  `remove()` and `revoked()`. The handle keeps a local copy of the properties
-  and always sends the whole struct.
+  with `set(props)` (sends the entire properties struct), `emit(event)`,
+  `set_offline()`, `remove()` and `revoked()`. Field-level helpers such as
+  `update(|p| ..)` or generated setters are not part of the first version.
 - The implementation needs its handle, which only exists once providing
   succeeded. `provide` therefore takes a closure that receives the handle and
   builds the implementation.
+- One `provide` call can provide several interfaces on one entity, served by
+  one implementation that implements each interface trait. The interfaces are
+  inferred from a tuple of initial properties; the closure receives a matching
+  tuple of handles. Each properties struct therefore belongs to exactly one
+  interface (generated `Properties::Interface`). `provide` returns `Arc<M>`
+  so the provider can also push changes that don't come from method calls.
+
+  ```rust
+  let lamp: Arc<HueLamp> = client
+      .provide(&lamp_id,
+               (OnOffProperties { on }, LightProperties { brightness, color }),
+               |(on_off, light)| HueLamp { hue, id, on_off, light })
+      .await?;
+  ```
+- Calls to a provider are handled concurrently, each in its own task.
 
 ## Errors
 
