@@ -61,8 +61,16 @@ convention.
 - There is no atomicity across interfaces. `tanuki.light.set()` may also turn
   the lamp on although on/off belongs to `tanuki.on_off`; the provider updates
   `light` before `on_off` and brief inconsistency is accepted.
-- The server knows interface definitions and enforces them (to an extent still
-  to be designed). D-Bus's looseness is a known weakness to avoid.
+- For the first version the server brokers arbitrary values: properties,
+  events, call arguments and replies are opaque data to it. Interface shape is
+  expressed in the Rust types on the client side.
+- **Deferred:** server-side interface descriptions and enforcement. The
+  intention is still that the server eventually knows and enforces
+  definitions, since D-Bus's looseness is a known weakness. A sketch from the
+  design discussion: a small structural `Type` model (bool, int ranges, float,
+  string, bytes, option, list, map, struct, enum), produced together with the
+  serde impls by one attribute macro so description and serialization cannot
+  disagree, and exact-equality comparison of definitions.
 - Breaking changes to an interface mean a new interface name.
 
 ## Providers and ownership
@@ -74,10 +82,11 @@ convention.
 - Properties are retained when the provider disconnects.
 - No pending intents: there is no retained "desired" member kind (the
   `mqtt-like` 2×2 instant/retained × input/output matrix is dropped).
-- **Open:** partial implementations. Earlier idea: unimplemented methods
-  return a generic `NotImplemented` error. Current proposal for the first
-  version: no such mechanism; a provider ignores (and logs) requests it can't
-  honour, and its properties keep reporting the truth.
+- No partial implementations in the system design: no `NotImplemented` error
+  or optional methods. A provider that can't honour a request (e.g. wake-on-LAN
+  asked to turn a PC off) ignores and logs it; its properties keep reporting
+  the truth. Convenience operations such as `toggle` belong in client
+  libraries, built on properties and basic methods, not in interfaces.
 
 **Open:** how an offline instance is shown to consumers; whether a different
 client may take over an offline instance; what survives a server restart.
@@ -107,5 +116,6 @@ combine with entity IDs and implemented interfaces in subscriptions and calls.
 
 ## Scope of the first version
 
-Not included: pending intents, conflict resolution between providers, entity
+Not included: pending intents, partial implementations, interface
+descriptions/enforcement, conflict resolution between providers, entity
 ID remapping, authentication. Keep it small and structurally simple.
