@@ -234,7 +234,30 @@ enum ServerMessage {
   outbox disconnects that slow client. A timeout for a finished call is
   ignored.
 
-## Errors
+## Code layout
+
+**Decided.**
+
+```
+tanuki-protocol/    IDs, Value, InstanceKey, Query/Selector, messages, CallError, codecs
+tanuki/             server library (core/: registry, calls, subscriptions; runtime; ws) + thin binary
+tanuki-client/      connection, provide/serve, proxies, watch
+tanuki-macros/      #[tanuki::interface], re-exported by tanuki-client
+tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, ...)
+```
+
+## Client library
+
+**Decided.**
+
+- Providing gives a cloneable handle per interface instance (`Provided<I>`)
+  with `update(|p| ..)`, `set(props)`, `emit(event)`, `set_offline()`,
+  `remove()` and `revoked()`. The handle keeps a local copy of the properties
+  and always sends the whole struct.
+- The implementation needs its handle, which only exists once providing
+  succeeded. `provide` therefore takes a closure that receives the handle and
+  builds the implementation.
+
 
 **Decided.**
 
