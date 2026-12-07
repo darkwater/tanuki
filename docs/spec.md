@@ -88,8 +88,33 @@ convention.
   the truth. Convenience operations such as `toggle` belong in client
   libraries, built on properties and basic methods, not in interfaces.
 
-**Open:** how an offline instance is shown to consumers; whether a different
-client may take over an offline instance; what survives a server restart.
+- The server keeps a registry of interface instances, keyed by (entity,
+  interface). There is no separate entity table yet; entities are the IDs that
+  occur in it. Each instance always has properties (providing requires initial
+  properties), an update time, and a provider that is online (client name and
+  session) or offline (client name and since when):
+
+  ```rust
+  struct Instance { properties: Value, updated_at: Timestamp, provider: Provider }
+  enum Provider {
+      Online  { client: ClientName, session: SessionId },
+      Offline { client: ClientName, since: Timestamp },
+  }
+  ```
+- An instance goes offline when its provider's session ends, or when the
+  provider explicitly marks it offline while staying connected (e.g. a bridge
+  lost contact with the device). Its properties are kept.
+- Anyone may provide an offline instance; the new provider's initial
+  properties replace the old ones. A different client name than the previous
+  provider is logged as a warning. Providing an online instance is an error.
+  A one-off script (e.g. a phone posting its battery level) can provide,
+  update and disconnect, leaving an offline instance with its last properties.
+- Instances are removed explicitly: the online provider may remove its own
+  instance, and any client may remove an offline instance (e.g. a leftover,
+  from an inspector). No automatic expiry.
+- The first version keeps the registry in memory only; after a server restart
+  providers provide again. Keep persistence in mind: saving the registry and
+  restoring every instance as offline is the intended later addition.
 
 ## Errors
 
