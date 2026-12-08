@@ -54,7 +54,7 @@ convention.
   impl OnOff for HueLamp {
       async fn set(&self, on: bool) {
           self.hue.set_on(self.id, on).await;
-          self.on_off.update(|p| p.on = on);
+          self.on_off.set(OnOffProperties { on });
       }
   }
   ```
@@ -315,6 +315,45 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   the client reports that it closed. Reconnecting (re-providing with the last
   sent properties, re-subscribing) can be added later; routing state lives in
   the shared client state, not in the connection task, to keep that possible.
+- Calling goes through a generated proxy: a typed address that holds no
+  state and needs no round trip.
+
+  ```rust
+  let lamp = client.proxy::<OnOffInterface>(&lamp_id);
+  lamp.set(true).await?;                       // Result<(), CallError>
+  ```
+- Watching comes in two layers, the second built on the first, plus an
+  untyped `watch_raw(query)` for inspector-style tools:
+  - a typed stream of changes, close to the wire, for embedded use and
+    anything that wants every transition:
+
+    ```rust
+    let mut lamps = client.watch::<OnOffInterface>(Selector::Any).await?;
+    while let Some(update) = lamps.next().await {
+        match update {
+            Update::Snapshot(instances) => ..,   // Vec<(EntityId, Instance<OnOffProperties>)>
+            Update::Changed(entity, instance) => ..,
+            Update::Removed(entity) => ..,
+            Update::Event(entity, event) => ..,  // I::Event
+        }
+    }
+    ```
+  - a view of the current state that keeps itself up to date, like
+    `tokio::sync::watch`, for dashboards and automations; a slow consumer
+    skips intermediate states:
+
+    ```rust
+    let mut lamps = /* open: how the view is obtained from the stream */;
+    loop {
+        for (entity, lamp) in lamps.current().iter() { .. }  // BTreeMap<EntityId, Instance<P>>
+        lamps.changed().await?;
+    }
+    ```
+- Properties or events that don't decode into the watcher's Rust type are
+  logged and dropped: such an instance is treated as absent. The server is
+  expected to check shapes eventually, which makes this rare.
+  **Idea (user):** a global logging system for this kind of issue (bad data,
+  misbehaving providers), visible beyond the client's own log.
 - **Requirement, design open:** the client must eventually be usable on
   embedded devices such as an ESP32. Likely `no_std` + `alloc` with a dedicated
   Embassy task, and/or relatively ergonomic low-level primitives. Keep
