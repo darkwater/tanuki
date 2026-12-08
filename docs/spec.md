@@ -536,6 +536,27 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   that fixes the key and state types (`Option<Arc<Instance<P>>>` vs
   `Instances<P>`), via a `Shape` trait with a GAT. Or simpler: a
   `.single()` method on `Instances`.
+- The typed API sits on a public untyped layer speaking `InstanceKey` and
+  `Value`, for inspector tools, the future CLI and bridges whose interfaces
+  are only known at runtime:
+
+  ```rust
+  impl Client {
+      pub async fn call_raw(&self, key: InstanceKey, method: MethodName, args: Value,
+                            timeout: Option<Duration>) -> Result<Value, CallError>;
+      pub async fn watch_raw(&self, query: Query) -> Result<RawWatch, Disconnected>;
+      pub async fn provide_raw(&self, key: InstanceKey, properties: Value,
+                               dispatch: Arc<dyn Dispatch>) -> Result<RawProvided, Disconnected>;
+  }
+  pub struct Provided<I> { raw: RawProvided, .. }   // set(I::Properties) = raw.set(to_value(..))
+  ```
+
+  `RawWatch` and `Watch<I>` share one implementation that differs only in
+  decoding. A raw query can span interfaces, so `Instances<P, K = EntityId>`
+  has a key parameter and `RawWatch` yields `Instances<Value, InstanceKey>`.
+  Watching and providing can only fail by disconnecting (providing always
+  takes over; the client allocates subscription IDs), hence the unit error
+  `Disconnected`.
 - Properties or events that don't decode into the watcher's Rust type are
   logged and dropped: such an instance is treated as absent. The server is
   expected to check shapes eventually, which makes this rare.
