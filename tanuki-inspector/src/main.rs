@@ -11,6 +11,7 @@ use link::DEFAULT_URL;
 use model::Model;
 
 fn start(cc: &eframe::CreationContext<'_>, url: String) -> ui::App {
+    ui::style(&cc.egui_ctx);
     let model = Arc::new(Mutex::new(Model::default()));
     link::spawn(url.clone(), model.clone(), cc.egui_ctx.clone());
     ui::App::new(url, model)

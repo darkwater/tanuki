@@ -28,6 +28,20 @@ pub struct App {
     filter: String,
 }
 
+/// Roomier rows than egui's default (20 points high), easier to hit.
+pub fn style(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| style.spacing.interact_size.y = 24.0);
+}
+
+/// A selectable row spanning the available width, text on the left.
+fn row(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
+    let width = ui.available_width();
+    ui.add(
+        egui::Button::selectable(selected, (text, egui::Atom::grow()))
+            .min_size(egui::vec2(width, 0.0)),
+    )
+}
+
 impl App {
     pub fn new(url: String, model: Shared) -> Self {
         Self {
@@ -100,7 +114,7 @@ fn entities_column(
             ScrollArea::vertical().show(ui, |ui| {
                 for entity in model.entities(filter) {
                     let selected = selection.entity() == Some(entity);
-                    if ui.selectable_label(selected, entity.as_str()).clicked() {
+                    if row(ui, selected, entity.as_str()).clicked() {
                         selection.select_entity(entity.clone());
                     }
                 }
@@ -126,7 +140,7 @@ fn interfaces_column(ui: &mut egui::Ui, model: &Model, selection: &mut Selection
                     ui.horizontal(|ui| {
                         provider_dot(ui, &instance.provider);
                         let selected = selection.interface() == Some(interface);
-                        if ui.selectable_label(selected, interface.as_str()).clicked() {
+                        if row(ui, selected, interface.as_str()).clicked() {
                             selection.select_interface(interface.clone());
                         }
                     });
