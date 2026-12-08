@@ -75,7 +75,7 @@ convention.
   // provider side; on the marker because of the orphan rule
   impl<M: Methods> tanuki::Serve<M> for Interface {
       fn dispatch<'a>(provider: &'a M, method: &MethodName, args: Value)
-          -> BoxFuture<'a, Result<Value, CallError>>;  // UnknownMethod, InvalidArguments
+          -> BoxFuture<'a, Result<Value, ProviderError>>;  // UnknownMethod, InvalidArguments
   }
   pub struct Proxy { .. }                    // caller side
   impl Proxy {
@@ -352,9 +352,10 @@ convention.
   defined in `tanuki-protocol`. The server configures its WebSocket with it
   and closes with 1009 (message too big) when exceeded. The client core's
   frame methods check it and return `TooLarge` without registering anything.
-  In the async layer a call gets `CallError::TooLarge` (a wire variant: a
-  provider whose return value is too large sends `Err(TooLarge)` in its
-  place), `provide_raw` / `watch_raw` return
+  In the async layer a call gets `CallError::TooLarge` (local), while a
+  provider whose return value is too large sends `ProviderError::TooLarge`
+  in its place (the caller gets `Remote(RemoteError::TooLarge)`);
+  `provide_raw` / `watch_raw` return
   `RequestError::TooLarge`, and handle methods warn and drop.
   Server-to-client frames aren't limited by the client (snapshots aggregate
   many instances). Large content (files over the clipboard) would need
@@ -373,7 +374,7 @@ enum ClientMessage {
     SetOffline  { request: RequestId, key: InstanceKey },
     Remove      { request: RequestId, key: InstanceKey },
     Call        { request: RequestId, key: InstanceKey, method: MethodName, args: Value, timeout: Option<Duration> },
-    Return      { call: CallId, result: Result<Value, CallError> },
+    Return      { call: CallId, result: Result<Value, ProviderError> },
     Subscribe   { request: RequestId, subscription: SubscriptionId, query: Query },
     Unsubscribe { request: RequestId, subscription: SubscriptionId },
 }
@@ -381,7 +382,7 @@ enum ClientMessage {
 enum ServerMessage {
     Welcome  { session: SessionId },
     Done     { request: RequestId, result: Result<(), OpError> },
-    Reply    { request: RequestId, result: Result<Value, CallError> },
+    Reply    { request: RequestId, result: Result<Value, RemoteError> },
     Invoke   { call: CallId, key: InstanceKey, method: MethodName, args: Value },
     Revoked  { key: InstanceKey, by: ClientName },
     Snapshot { subscription: SubscriptionId, instances: Vec<(InstanceKey, Instance)> },
@@ -441,7 +442,7 @@ a protocol decision.
 **Decided.**
 
 ```
-tanuki-protocol/    IDs, Value, InstanceKey, Query/Selector, messages, CallError, codecs
+tanuki-protocol/    IDs, Value, Data, InstanceKey, Query/Selector, messages, errors, codec
 tanukid/            server library (core/: registry, calls, subscriptions; runtime; ws) + thin binary
 tanuki/             client facade: re-exports tanuki-client, the macro and tanuki-interfaces
 tanuki-client-core/ sans-io client state machine (no_std + alloc)
@@ -559,13 +560,13 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
       pub fn provide(&mut self, key, properties, route: R::Request, provided: R::Provided) -> ClientMessage;
       pub fn subscribe(&mut self, query, route: R::Request, subscription: R::Subscription) -> ClientMessage;
       // update / emit / set_offline / set_online / remove / unsubscribe likewise
-      pub fn ret(&mut self, call: CallId, result: Result<Value, CallError>) -> ClientMessage;
+      pub fn ret(&mut self, call: CallId, result: Result<Value, ProviderError>) -> ClientMessage;
       pub fn receive(&mut self, message: ServerMessage) -> Result<Event<'_, R>, ProtocolError>;
   }
 
   pub enum Event<'a, R: Routes> {
       Done     { route: R::Request, result: Result<(), OpError> },
-      Reply    { route: R::Request, result: Result<Value, CallError> },
+      Reply    { route: R::Request, result: Result<Value, RemoteError> },
       Invoke   { provided: &'a R::Provided, call: CallId, method: MethodName, args: Value },
       Revoked  { provided: R::Provided, by: ClientName },
       Snapshot { subscription: &'a R::Subscription, instances: Vec<InstanceEntry> },
@@ -705,26 +706,39 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
 - Results are nested rather than merged: an infallible method returns
   `Result<T, CallError>` to the caller, a method declaring a domain error `E`
   returns `Result<Result<T, E>, CallError>`.
-- `CallError` is one enum shared by the wire and the client library. Variants
-  only the client library produces are skipped by serde. **Open:** `Data`
-  can't skip a variant (`to_value` is infallible), so this is being
-  revisited:
+- Call errors are split by origin, like `RequestError` for operations. What
+  a provider may return, what the server answers, and what a call returns
+  are three types, so nothing local travels and a provider can't claim the
+  server's errors (`Timeout`, `ProviderGone`):
 
   ```rust
-  enum CallError {
-      NotProvided,
-      ProviderOffline { since: Timestamp },
-      ProviderGone,
-      Timeout,
-      UnknownMethod,
-      InvalidArguments(String),
-      TooLarge,            // request or result exceeds MAX_FRAME
-      #[serde(skip)]
+  // tanuki-protocol
+  pub enum ProviderError { UnknownMethod, InvalidArguments(String), TooLarge }  // in Return
+  pub enum RemoteError {                                                       // in Reply
+      NotProvided, ProviderOffline { since: Timestamp }, ProviderGone, Timeout,  // server
+      UnknownMethod, InvalidArguments(String), TooLarge,                         // provider
+  }
+  impl From<ProviderError> for RemoteError { .. }    // the server maps Return into Reply
+
+  // tanuki-client: what a call returns
+  pub enum CallError {
       Disconnected,
+      TooLarge,                   // our request exceeds MAX_FRAME
+      InvalidReply(DataError),    // the typed layer can't decode the reply
+      Remote(RemoteError),
   }
   ```
-- `Disconnected` carries no cause: `CallError` lives in the `no_std` wire
-  crate and must stay `Clone`/`Eq` and independent of the transport. The
+
+  This replaced one `CallError` shared by wire and client (with
+  `#[serde(skip)] Disconnected`): `Data` can't skip a variant, and the
+  typed layer added a second local-only case. `InvalidArguments` keeps a
+  `String` for now; a structured `DataError` would need `DataError: Data`.
+  **Deferred:** provider methods forwarding a failed nested call as a remote
+  error (an `Upstream(..)` variant of `ProviderError`); for now that goes in
+  the method's domain error.
+- `Disconnected` carries no cause: the cause is the connection's
+  `ConnectionError<T::Error>`, whose generic would leak into every proxy
+  signature. The
   cause comes out exactly once, from whatever drives the connection: your own
   loop with the sans-io core, or the `Connection` future's output (logged by
   the spawned variant).
