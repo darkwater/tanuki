@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use tanuki_protocol::{
-    CallError, ClientName, Instance, InstanceEntry, InstanceKey, OpError, Provider, Query,
+    ClientName, Instance, InstanceEntry, InstanceKey, OpError, Provider, Query, RemoteError,
     SessionId, Timestamp, Value,
 };
 use tracing::warn;
@@ -150,11 +150,11 @@ impl Registry {
     }
 
     /// The session to forward a call to.
-    pub fn provider_for_call(&self, key: &InstanceKey) -> Result<SessionId, CallError> {
+    pub fn provider_for_call(&self, key: &InstanceKey) -> Result<SessionId, RemoteError> {
         match self.instances.get(key).map(|instance| &instance.provider) {
-            None => Err(CallError::NotProvided),
+            None => Err(RemoteError::NotProvided),
             Some(Provider::Offline { since, .. }) => {
-                Err(CallError::ProviderOffline { since: *since })
+                Err(RemoteError::ProviderOffline { since: *since })
             }
             Some(Provider::Online { session, .. }) => Ok(*session),
         }

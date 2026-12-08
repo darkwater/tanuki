@@ -2,8 +2,8 @@ use alloc::vec;
 use core::time::Duration;
 
 use tanuki_protocol::{
-    CallError, CallId, Change, ClientMessage, ClientName, Handshake, Instance, InstanceEntry,
-    InstanceKey, OpError, Provider, Query, RequestId, ServerMessage, SessionId, SubscriptionId,
+    CallId, Change, ClientMessage, ClientName, Handshake, Instance, InstanceEntry, InstanceKey,
+    OpError, Provider, ProviderError, Query, RequestId, ServerMessage, SessionId, SubscriptionId,
     Timestamp, Value,
 };
 
@@ -281,10 +281,10 @@ fn subscribe_and_unsubscribe_share_the_counter_with_requests() {
 fn ret_builds_a_return() {
     let mut core = welcomed();
     assert_eq!(
-        core.ret(CallId(3), Err(CallError::Timeout)),
+        core.ret(CallId(3), Err(ProviderError::UnknownMethod)),
         ClientMessage::Return {
             call: CallId(3),
-            result: Err(CallError::Timeout)
+            result: Err(ProviderError::UnknownMethod)
         }
     );
 }

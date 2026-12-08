@@ -2,8 +2,9 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::time::Duration;
 
 use tanuki_protocol::{
-    CallError, CallId, Change, ClientMessage, ClientName, Handshake, InstanceEntry, InstanceKey,
-    MethodName, OpError, Query, RequestId, ServerMessage, SessionId, SubscriptionId, Value,
+    CallId, Change, ClientMessage, ClientName, Handshake, InstanceEntry, InstanceKey, MethodName,
+    OpError, ProviderError, Query, RemoteError, RequestId, ServerMessage, SessionId,
+    SubscriptionId, Value,
 };
 
 use crate::{ExpectedAnswer, NotProvided, ProtocolError};
@@ -77,7 +78,7 @@ pub enum Event<'a, R: Routes> {
     },
     Reply {
         route: R::Request,
-        result: Result<Value, CallError>,
+        result: Result<Value, RemoteError>,
     },
     Invoke {
         provided: &'a R::Provided,
@@ -105,7 +106,7 @@ pub enum Event<'a, R: Routes> {
 
 /// Everything the core still held when the connection ended.
 pub struct Disconnected<R: Routes> {
-    /// Pending requests, to be failed with [`CallError::Disconnected`].
+    /// Pending requests, to be failed with the client's `CallError::Disconnected`.
     pub requests: Vec<R::Request>,
     pub subscriptions: Vec<R::Subscription>,
     /// Provided instances, including ones whose `provide` was still pending.
@@ -291,7 +292,7 @@ impl<R: Routes> MessageCore<R> {
 
     /// A provider's answer to an `Invoke`. Invoked calls aren't tracked.
     #[must_use]
-    pub fn ret(&mut self, call: CallId, result: Result<Value, CallError>) -> ClientMessage {
+    pub fn ret(&mut self, call: CallId, result: Result<Value, ProviderError>) -> ClientMessage {
         ClientMessage::Return { call, result }
     }
 

@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use tanuki_protocol::{
-    CallError, CallId, Change, ClientMessage, ClientName, Instance, InstanceEntry, InstanceKey,
-    OpError, Provider, Query, RequestId, Selector, ServerMessage, SessionId, SubscriptionId,
-    Timestamp, Value,
+    CallId, Change, ClientMessage, ClientName, Instance, InstanceEntry, InstanceKey, OpError,
+    Provider, ProviderError, Query, RemoteError, RequestId, Selector, ServerMessage, SessionId,
+    SubscriptionId, Timestamp, Value,
 };
 
 use super::{Core, DEFAULT_CALL_TIMEOUT, Effect};
@@ -50,7 +50,7 @@ fn done(n: u64, result: Result<(), OpError>) -> ServerMessage {
     }
 }
 
-fn reply(n: u64, result: Result<Value, CallError>) -> ServerMessage {
+fn reply(n: u64, result: Result<Value, RemoteError>) -> ServerMessage {
     ServerMessage::Reply {
         request: req(n),
         result,
@@ -131,7 +131,7 @@ fn call(request: u64, key: InstanceKey, timeout: Option<Duration>) -> ClientMess
     }
 }
 
-fn ret(call: CallId, result: Result<Value, CallError>) -> ClientMessage {
+fn ret(call: CallId, result: Result<Value, ProviderError>) -> ClientMessage {
     ClientMessage::Return { call, result }
 }
 
@@ -621,7 +621,7 @@ fn calling_an_unprovided_instance_fails_immediately() {
     let mut h = Harness::new();
     let caller = h.connect("caller");
     let fx = h.send(at(1), caller, call(1, lamp(), None));
-    assert_eq!(fx, [send(caller, reply(1, Err(CallError::NotProvided)))]);
+    assert_eq!(fx, [send(caller, reply(1, Err(RemoteError::NotProvided)))]);
 }
 
 #[test]
@@ -637,7 +637,7 @@ fn calling_an_offline_instance_reports_since_when() {
         fx,
         [send(
             caller,
-            reply(1, Err(CallError::ProviderOffline { since: at(4) }))
+            reply(1, Err(RemoteError::ProviderOffline { since: at(4) }))
         )]
     );
 }
@@ -712,9 +712,28 @@ fn return_passes_the_providers_result_to_the_caller() {
     assert_eq!(fx, [send(caller, reply(7, Ok(on(true))))]);
 
     let id = h.start_call(caller, 8, hue);
-    let error = CallError::InvalidArguments("no level".into());
-    let fx = h.send(at(2), hue, ret(id, Err(error.clone())));
-    assert_eq!(fx, [send(caller, reply(8, Err(error)))]);
+    let fx = h.send(
+        at(2),
+        hue,
+        ret(id, Err(ProviderError::InvalidArguments("no level".into()))),
+    );
+    assert_eq!(
+        fx,
+        [send(
+            caller,
+            reply(8, Err(RemoteError::InvalidArguments("no level".into())))
+        )]
+    );
+
+    // Each provider error arrives as its `RemoteError` counterpart.
+    for (sent, received) in [
+        (ProviderError::UnknownMethod, RemoteError::UnknownMethod),
+        (ProviderError::TooLarge, RemoteError::TooLarge),
+    ] {
+        let id = h.start_call(caller, 9, hue);
+        let fx = h.send(at(2), hue, ret(id, Err(sent)));
+        assert_eq!(fx, [send(caller, reply(9, Err(received)))]);
+    }
 }
 
 #[test]
@@ -764,7 +783,7 @@ fn provider_disconnect_fails_its_pending_calls_and_takes_instances_offline() {
         fx,
         [
             send(watcher, change(1, instance_change(lamp(), offline))),
-            send(caller, reply(7, Err(CallError::ProviderGone))),
+            send(caller, reply(7, Err(RemoteError::ProviderGone))),
         ]
     );
 
@@ -795,7 +814,7 @@ fn a_timed_out_call_replies_timeout_and_ignores_a_late_return() {
     let id = h.start_call(caller, 7, hue);
 
     let fx = h.timed_out(id);
-    assert_eq!(fx, [send(caller, reply(7, Err(CallError::Timeout)))]);
+    assert_eq!(fx, [send(caller, reply(7, Err(RemoteError::Timeout)))]);
 
     assert!(h.send(at(40), hue, ret(id, Ok(Value::Null))).is_empty());
     assert!(h.timed_out(id).is_empty());

@@ -4,9 +4,9 @@ use std::{net::SocketAddr, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use tanuki_protocol::{
-    CallError, CallId, Change, ClientMessage, Handshake, Instance, InstanceKey, MAX_FRAME,
-    Provider, Query, RequestId, ServerMessage, SessionId, SubscriptionId, Value,
-    decode_messagepack, encode_messagepack,
+    CallId, Change, ClientMessage, Handshake, Instance, InstanceKey, MAX_FRAME, Provider, Query,
+    RemoteError, RequestId, ServerMessage, SessionId, SubscriptionId, Value, decode_messagepack,
+    encode_messagepack,
 };
 use tanukid::ws::Config;
 use tokio::{net::TcpStream, time::timeout};
@@ -253,7 +253,7 @@ async fn when_a_provider_disconnects_its_instances_go_offline_and_pending_calls_
         caller.recv().await,
         ServerMessage::Reply {
             request: RequestId(9),
-            result: Err(CallError::ProviderGone),
+            result: Err(RemoteError::ProviderGone),
         }
     );
 }
@@ -271,7 +271,7 @@ async fn a_call_the_provider_ignores_times_out() {
         caller.recv().await,
         ServerMessage::Reply {
             request: RequestId(3),
-            result: Err(CallError::Timeout),
+            result: Err(RemoteError::Timeout),
         }
     );
 }

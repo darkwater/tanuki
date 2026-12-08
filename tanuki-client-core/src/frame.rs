@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use tanuki_protocol::{
-    CallError, CallId, ClientMessage, ClientName, InstanceKey, MAX_FRAME, MethodName, Query,
+    CallId, ClientMessage, ClientName, InstanceKey, MAX_FRAME, MethodName, ProviderError, Query,
     RequestId, SessionId, SubscriptionId, Value, decode_messagepack, encode_messagepack,
 };
 
@@ -12,7 +12,7 @@ use crate::{Disconnected, FrameError, MessageCore, ReceiveError, Routes, machine
 pub struct Returned {
     pub frame: Vec<u8>,
     /// Set if the result couldn't be sent and `frame` carries
-    /// `CallError::TooLarge` instead; for the caller to log.
+    /// `ProviderError::TooLarge` instead; for the caller to log.
     pub replaced: Option<FrameError>,
 }
 
@@ -164,9 +164,9 @@ impl<R: Routes> ClientCore<R> {
     }
 
     /// A provider's answer to an `Invoke`. Never fails: a result that can't be
-    /// sent is replaced by `Err(CallError::TooLarge)`.
+    /// sent is replaced by `Err(ProviderError::TooLarge)`.
     #[must_use]
-    pub fn ret(&mut self, call: CallId, result: Result<Value, CallError>) -> Returned {
+    pub fn ret(&mut self, call: CallId, result: Result<Value, ProviderError>) -> Returned {
         let message = self.messages.ret(call, result);
         match encode_messagepack(&message)
             .map_err(FrameError::from)
@@ -177,7 +177,7 @@ impl<R: Routes> ClientCore<R> {
                 replaced: None,
             },
             Err(error) => {
-                let message = self.messages.ret(call, Err(CallError::TooLarge));
+                let message = self.messages.ret(call, Err(ProviderError::TooLarge));
                 Returned {
                     // A tiny fixed message; encoding it can't fail in practice.
                     frame: encode_messagepack(&message).unwrap_or_default(),

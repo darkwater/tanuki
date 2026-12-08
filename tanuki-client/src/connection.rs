@@ -9,7 +9,7 @@ use futures_util::{
     FutureExt, Sink, SinkExt, Stream, StreamExt, future::BoxFuture, stream::FuturesUnordered,
 };
 use tanuki_client_core::{Event, ReceiveError};
-use tanuki_protocol::{CallError, CallId, Value};
+use tanuki_protocol::{CallId, ProviderError, Value};
 use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
@@ -20,7 +20,7 @@ use crate::{
     watch::{Incoming, Push},
 };
 
-type Running = FuturesUnordered<BoxFuture<'static, (CallId, Result<Value, CallError>)>>;
+type Running = FuturesUnordered<BoxFuture<'static, (CallId, Result<Value, ProviderError>)>>;
 
 /// Drives one connection: a future to poll or spawn. Its output is why the
 /// connection ended; it ends with `Ok(())` only when every clone of the
@@ -86,7 +86,7 @@ where
 enum Wake<E> {
     Incoming(Option<Result<Vec<u8>, E>>),
     Outgoing(Option<Vec<u8>>),
-    Finished(CallId, Result<Value, CallError>),
+    Finished(CallId, Result<Value, ProviderError>),
 }
 
 async fn drive<T, E>(

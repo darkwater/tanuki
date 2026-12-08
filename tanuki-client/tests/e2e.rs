@@ -10,12 +10,12 @@ use std::{
 
 use futures_util::{FutureExt, SinkExt, Stream, StreamExt, future::BoxFuture};
 use tanuki_client::{
-    Client, ConnectionError, Dispatch, Instances, ProvidedState, RawUpdate, RequestError, Update,
-    WATCH_CAPACITY, WatchEnded, connect, connect_spawned,
+    CallError, Client, ConnectionError, Dispatch, Instances, ProvidedState, RawUpdate,
+    RequestError, Update, WATCH_CAPACITY, WatchEnded, connect, connect_spawned,
 };
 use tanuki_protocol::{
-    CallError, Handshake, InstanceKey, MAX_FRAME, MethodName, Provider, Query, Selector, Value,
-    encode_messagepack,
+    Handshake, InstanceKey, MAX_FRAME, MethodName, Provider, ProviderError, Query, RemoteError,
+    Selector, Value, encode_messagepack,
 };
 use tanukid::ws::Config;
 use tokio::{runtime::Runtime, time::timeout};
@@ -85,7 +85,7 @@ fn props(on: bool) -> Value {
     Value::from_iter([("on", Value::Bool(on))])
 }
 
-/// Serves `echo`, `add` (a list of ints), `slow`, `fast` and `hang`.
+/// Serves `echo`, `add` (a list of ints), `slow`, `fast`, `huge` and `hang`.
 struct TestDispatch;
 
 impl Dispatch for TestDispatch {
@@ -93,7 +93,7 @@ impl Dispatch for TestDispatch {
         &self,
         method: MethodName,
         args: Value,
-    ) -> BoxFuture<'static, Result<Value, CallError>> {
+    ) -> BoxFuture<'static, Result<Value, ProviderError>> {
         async move {
             match method.as_str() {
                 "echo" => Ok(args),
@@ -104,15 +104,16 @@ impl Dispatch for TestDispatch {
                             .map(|item| if let Value::Int(n) = item { *n } else { 0 })
                             .sum(),
                     )),
-                    _ => Err(CallError::InvalidArguments("expected a list".into())),
+                    _ => Err(ProviderError::InvalidArguments("expected a list".into())),
                 },
                 "slow" => {
                     tokio::time::sleep(Duration::from_millis(800)).await;
                     Ok(Value::from("slow"))
                 }
                 "fast" => Ok(Value::from("fast")),
+                "huge" => Ok(Value::Bytes(vec![0; MAX_FRAME + 1])),
                 "hang" => std::future::pending().await,
-                _ => Err(CallError::UnknownMethod),
+                _ => Err(ProviderError::UnknownMethod),
             }
         }
         .boxed()
@@ -197,7 +198,7 @@ async fn connect_gets_welcomed_and_serves_calls() {
         client
             .call_raw(key("nothing"), method("echo"), Value::Null, None)
             .await,
-        Err(CallError::NotProvided)
+        Err(CallError::Remote(RemoteError::NotProvided))
     );
     assert!(client.closed().now_or_never().is_none());
 }
@@ -334,13 +335,29 @@ async fn call_errors() {
         caller
             .call_raw(key("other"), method("echo"), Value::Null, None)
             .await,
-        Err(CallError::NotProvided)
+        Err(CallError::Remote(RemoteError::NotProvided))
     );
     assert_eq!(
         caller
             .call_raw(key("lamp"), method("nope"), Value::Null, None)
             .await,
-        Err(CallError::UnknownMethod)
+        Err(CallError::Remote(RemoteError::UnknownMethod))
+    );
+    // What the provider returns as a `ProviderError` arrives as a remote error.
+    assert_eq!(
+        caller
+            .call_raw(key("lamp"), method("add"), Value::Null, None)
+            .await,
+        Err(CallError::Remote(RemoteError::InvalidArguments(
+            "expected a list".into()
+        )))
+    );
+    // A result too large for the provider's frame limit is replaced by `TooLarge`.
+    assert_eq!(
+        caller
+            .call_raw(key("lamp"), method("huge"), Value::Null, None)
+            .await,
+        Err(CallError::Remote(RemoteError::TooLarge))
     );
     assert_eq!(
         caller
@@ -351,7 +368,7 @@ async fn call_errors() {
                 Some(Duration::from_millis(100))
             )
             .await,
-        Err(CallError::Timeout)
+        Err(CallError::Remote(RemoteError::Timeout))
     );
     // Too large: refused locally, and the connection stays usable.
     let huge = Value::Bytes(vec![0; MAX_FRAME + 1]);
@@ -404,7 +421,13 @@ async fn offline_online_and_remove() {
 
     lamp.set_offline();
     assert_eq!(lamp.state(), ProvidedState::Offline);
-    eventually(|r| matches!(r, Err(CallError::ProviderOffline { .. }))).await;
+    eventually(|r| {
+        matches!(
+            r,
+            Err(CallError::Remote(RemoteError::ProviderOffline { .. }))
+        )
+    })
+    .await;
 
     lamp.set_online(props(true));
     assert_eq!(lamp.state(), ProvidedState::Online);
@@ -413,7 +436,7 @@ async fn offline_online_and_remove() {
 
     lamp.remove();
     assert_eq!(lamp.state(), ProvidedState::Removed);
-    eventually(|r| *r == Err(CallError::NotProvided)).await;
+    eventually(|r| *r == Err(CallError::Remote(RemoteError::NotProvided))).await;
 
     // Dropped with a warning, not sent.
     let logs = capture_logs(|| lamp.set(props(true)));
@@ -818,7 +841,7 @@ async fn an_idle_client_answers_pings_and_survives() {
         client
             .call_raw(key("x"), method("echo"), Value::Null, None)
             .await,
-        Err(CallError::NotProvided)
+        Err(CallError::Remote(RemoteError::NotProvided))
     );
 }
 

@@ -1,5 +1,5 @@
 use tanuki_client_core::{FrameError, ProtocolError};
-use tanuki_protocol::{CodecError, OpError};
+use tanuki_protocol::{CodecError, DataError, OpError, RemoteError};
 
 /// Why a [`Connection`](crate::Connection) ended. The cause comes out
 /// exactly once, here; the [`Client`](crate::Client) stores none.
@@ -13,6 +13,22 @@ pub enum ConnectionError<E> {
     Protocol(ProtocolError),
     #[error("the server ended the connection")]
     Closed,
+}
+
+/// What a method call returns when it fails outside the method itself. Domain
+/// errors are part of the method's return value instead.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum CallError {
+    #[error("the connection to the server was lost")]
+    Disconnected,
+    /// Our request exceeds the frame size limit; nothing was sent.
+    #[error("the request exceeds the frame size limit")]
+    TooLarge,
+    /// The reply is not the type the typed layer expected.
+    #[error("couldn't decode the reply: {0}")]
+    InvalidReply(DataError),
+    #[error(transparent)]
+    Remote(RemoteError),
 }
 
 /// Why a registry request (`provide_raw`) failed.

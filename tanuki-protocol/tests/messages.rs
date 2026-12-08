@@ -29,7 +29,7 @@ fn client_messages_are_externally_tagged_maps() {
         properties: [("on", Value::Bool(true))].into_iter().collect(),
     };
     assert_eq!(
-        to_value(&provide).unwrap(),
+        provide.to_value(),
         map([(
             "provide",
             map([
@@ -56,10 +56,13 @@ fn hand_built_messages_decode() {
             ),
             ("method", "set".into()),
             ("args", map([("on", false.into())])),
-            ("timeout_ms", 1500.into()),
+            (
+                "timeout",
+                Value::Duration(SignedDuration::from_millis(1500)),
+            ),
         ]),
     )]);
-    let call: ClientMessage = from_value(&call_value).unwrap();
+    let call: ClientMessage = ClientMessage::from_value(call_value).unwrap();
     let ClientMessage::Call {
         timeout, method, ..
     } = call
@@ -69,7 +72,7 @@ fn hand_built_messages_decode() {
     assert_eq!(timeout, Some(Duration::from_millis(1500)));
     assert_eq!(method.as_str(), "set");
 
-    let subscribe: ClientMessage = from_value(&map([(
+    let subscribe = ClientMessage::from_value(map([(
         "subscribe",
         map([("request", 2.into()), ("subscription", 1.into())]),
     )]))
@@ -79,8 +82,7 @@ fn hand_built_messages_decode() {
         ClientMessage::Subscribe { query, .. } if query == Query::ALL
     ));
 
-    let hello: Handshake =
-        from_value(&map([("hello", map([("client", "phone".into())]))])).unwrap();
+    let hello = Handshake::from_value(map([("hello", map([("client", "phone".into())]))])).unwrap();
     assert_eq!(
         hello,
         Handshake::Hello {
@@ -96,22 +98,22 @@ fn results_and_errors_have_the_expected_shape() {
         result: Err(OpError::NotProvider),
     };
     assert_eq!(
-        to_value(&done).unwrap(),
+        done.to_value(),
         map([(
             "done",
             map([
                 ("request", 3.into()),
-                ("result", map([("Err", "not_provider".into())])),
+                ("result", map([("err", "not-provider".into())])),
             ])
         )])
     );
 
     let reply = ServerMessage::Reply {
         request: RequestId(4),
-        result: Err(CallError::InvalidArguments("missing field `on`".into())),
+        result: Err(RemoteError::InvalidArguments("missing field `on`".into())),
     };
     assert_eq!(
-        to_value(&reply).unwrap(),
+        reply.to_value(),
         map([(
             "reply",
             map([
@@ -119,8 +121,8 @@ fn results_and_errors_have_the_expected_shape() {
                 (
                     "result",
                     map([(
-                        "Err",
-                        map([("invalid_arguments", "missing field `on`".into())])
+                        "err",
+                        map([("invalid-arguments", "missing field `on`".into())])
                     )])
                 ),
             ])
@@ -149,4 +151,110 @@ fn messagepack_keeps_bytes_nested_in_messages() {
     };
     let bytes = encode_messagepack(&change).unwrap();
     assert_eq!(decode_messagepack::<ServerMessage>(&bytes).unwrap(), change);
+}
+
+#[test]
+fn call_timeouts_are_durations() {
+    let call = ClientMessage::Call {
+        request: RequestId(7),
+        key: key(),
+        method: "set".parse().unwrap(),
+        args: Value::Null,
+        timeout: Some(Duration::from_millis(1500)),
+    };
+    let Value::Map(outer) = call.to_value() else {
+        panic!("not a map");
+    };
+    let Value::Map(fields) = &outer["call"] else {
+        panic!("not a map");
+    };
+    assert_eq!(
+        fields["timeout"],
+        Value::Duration(SignedDuration::from_millis(1500))
+    );
+    assert_eq!(ClientMessage::from_value(call.to_value()).unwrap(), call);
+
+    // Without a timeout it is null, and may also be left out.
+    let call = ClientMessage::Call {
+        request: RequestId(7),
+        key: key(),
+        method: "set".parse().unwrap(),
+        args: Value::Null,
+        timeout: None,
+    };
+    assert_eq!(ClientMessage::from_value(call.to_value()).unwrap(), call);
+}
+
+#[test]
+fn provider_errors_map_onto_remote_errors() {
+    assert_eq!(
+        RemoteError::from(ProviderError::UnknownMethod),
+        RemoteError::UnknownMethod
+    );
+    assert_eq!(
+        RemoteError::from(ProviderError::InvalidArguments("no `on`".into())),
+        RemoteError::InvalidArguments("no `on`".into())
+    );
+    assert_eq!(
+        RemoteError::from(ProviderError::TooLarge),
+        RemoteError::TooLarge
+    );
+}
+
+#[test]
+fn return_and_reply_carry_results_by_origin() {
+    let ret = ClientMessage::Return {
+        call: CallId(5),
+        result: Err(ProviderError::InvalidArguments("x".into())),
+    };
+    assert_eq!(
+        ret.to_value(),
+        map([(
+            "return",
+            map([
+                ("call", 5.into()),
+                (
+                    "result",
+                    map([("err", map([("invalid-arguments", "x".into())]))])
+                ),
+            ])
+        )])
+    );
+    assert_eq!(ClientMessage::from_value(ret.to_value()).unwrap(), ret);
+
+    let since: Timestamp = "2026-12-07T12:00:00Z".parse().unwrap();
+    let reply = ServerMessage::Reply {
+        request: RequestId(4),
+        result: Err(RemoteError::ProviderOffline { since }),
+    };
+    assert_eq!(
+        reply.to_value(),
+        map([(
+            "reply",
+            map([
+                ("request", 4.into()),
+                (
+                    "result",
+                    map([(
+                        "err",
+                        map([(
+                            "provider-offline",
+                            map([("since", Value::Timestamp(since))])
+                        )])
+                    )])
+                ),
+            ])
+        )])
+    );
+    assert_eq!(ServerMessage::from_value(reply.to_value()).unwrap(), reply);
+
+    // A provider can't claim the server's errors: they are not `ProviderError`s.
+    let forged = map([(
+        "return",
+        map([
+            ("call", 5.into()),
+            ("result", map([("err", "timeout".into())])),
+        ]),
+    )]);
+    assert!(ClientMessage::from_value(forged).is_err());
 }

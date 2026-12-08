@@ -2,7 +2,9 @@ use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use futures_util::future::BoxFuture;
 use tanuki_client_core::Routes;
-use tanuki_protocol::{CallError, InstanceKey, MethodName, OpError, SubscriptionId, Value};
+use tanuki_protocol::{
+    InstanceKey, MethodName, OpError, ProviderError, RemoteError, SubscriptionId, Value,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{ProvidedState, watch::Incoming};
@@ -14,14 +16,14 @@ pub trait Dispatch: Send + Sync + 'static {
         &self,
         method: MethodName,
         args: Value,
-    ) -> BoxFuture<'static, Result<Value, CallError>>;
+    ) -> BoxFuture<'static, Result<Value, ProviderError>>;
 }
 
 /// Where the answer to a request goes. A dropped sender means the connection
 /// ended; the waiting side maps that to `Disconnected`.
 pub(crate) enum Request {
     Done(oneshot::Sender<Result<(), OpError>>),
-    Reply(oneshot::Sender<Result<Value, CallError>>),
+    Reply(oneshot::Sender<Result<Value, RemoteError>>),
     /// Fire and forget (handle methods): an error answer is logged.
     Log {
         key: InstanceKey,

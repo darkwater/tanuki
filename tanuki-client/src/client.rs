@@ -5,12 +5,12 @@ use std::{
 
 use futures_util::{Sink, Stream};
 use tanuki_client_core::{ClientCore, FrameError};
-use tanuki_protocol::{CallError, ClientName, InstanceKey, MethodName, Value};
+use tanuki_protocol::{ClientName, InstanceKey, MethodName, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, error, warn};
 
 use crate::{
-    Connection, Dispatch, ProvidedState, RawProvided, RequestError,
+    CallError, Connection, Dispatch, ProvidedState, RawProvided, RequestError,
     error::SendError,
     routes::{AsyncRoutes, ProvidedRoute, Request},
 };
@@ -126,7 +126,10 @@ impl Client {
                     CallError::TooLarge
                 }
             })?;
-        answer.await.unwrap_or(Err(CallError::Disconnected))
+        answer
+            .await
+            .map_err(|_| CallError::Disconnected)?
+            .map_err(CallError::Remote)
     }
 
     /// Provides an instance, serving its calls with `dispatch`. Providing

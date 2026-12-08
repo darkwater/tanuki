@@ -3,11 +3,11 @@
 use alloc::string::String;
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+
+use crate::Data;
 
 /// Why a registry or subscription request (answered by `Done`) failed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq, Data, thiserror::Error)]
 pub enum OpError {
     #[error("this session is not the instance's online provider")]
     NotProvider,
@@ -21,11 +21,23 @@ pub enum OpError {
     UnknownSubscription,
 }
 
-/// Why a method call failed outside the method itself. Domain errors are part
-/// of the method's return value instead.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-#[serde(rename_all = "snake_case")]
-pub enum CallError {
+/// Why a provider could not answer an `Invoke`, as it sends it in `Return`.
+/// Domain errors are part of the method's return value instead.
+#[derive(Clone, Debug, PartialEq, Eq, Data, thiserror::Error)]
+pub enum ProviderError {
+    #[error("the provider doesn't know this method")]
+    UnknownMethod,
+    #[error("the provider couldn't decode the arguments: {0}")]
+    InvalidArguments(String),
+    #[error("the result exceeds the frame size limit")]
+    TooLarge,
+}
+
+/// Why a method call failed outside the method itself, as the server answers
+/// it in `Reply`: its own failures, and a provider's [`ProviderError`].
+#[derive(Clone, Debug, PartialEq, Eq, Data, thiserror::Error)]
+pub enum RemoteError {
+    // From the server.
     #[error("no such interface instance")]
     NotProvided,
     #[error("the provider is offline (since {since})")]
@@ -34,15 +46,21 @@ pub enum CallError {
     ProviderGone,
     #[error("the call timed out")]
     Timeout,
+    // From the provider.
     #[error("the provider doesn't know this method")]
     UnknownMethod,
     #[error("the provider couldn't decode the arguments: {0}")]
     InvalidArguments(String),
-    #[error("the request or its result exceeds the frame size limit")]
+    #[error("the result exceeds the frame size limit")]
     TooLarge,
-    /// Produced only by the client library when its connection to the server
-    /// ends; never sent over the wire.
-    #[serde(skip)]
-    #[error("the connection to the server was lost")]
-    Disconnected,
+}
+
+impl From<ProviderError> for RemoteError {
+    fn from(error: ProviderError) -> Self {
+        match error {
+            ProviderError::UnknownMethod => Self::UnknownMethod,
+            ProviderError::InvalidArguments(message) => Self::InvalidArguments(message),
+            ProviderError::TooLarge => Self::TooLarge,
+        }
+    }
 }

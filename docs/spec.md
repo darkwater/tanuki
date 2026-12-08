@@ -385,7 +385,7 @@ enum ServerMessage {
     Reply    { request: RequestId, result: Result<Value, RemoteError> },
     Invoke   { call: CallId, key: InstanceKey, method: MethodName, args: Value },
     Revoked  { key: InstanceKey, by: ClientName },
-    Snapshot { subscription: SubscriptionId, instances: Vec<(InstanceKey, Instance)> },
+    Snapshot { subscription: SubscriptionId, instances: Vec<InstanceEntry> },
     Change   { subscription: SubscriptionId, change: Change },
 }
 ```

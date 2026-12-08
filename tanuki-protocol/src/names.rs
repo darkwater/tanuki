@@ -3,8 +3,6 @@
 use alloc::string::String;
 use core::{fmt, str::FromStr};
 
-use serde::{Deserialize, Serialize, Serializer};
-
 use crate::{Data, DataError, DataErrorKind, MapKey, Type, Value};
 
 /// Why a string is not a valid name.
@@ -62,8 +60,7 @@ fn validate_nonempty(name: &str) -> Result<(), NameError> {
 macro_rules! name_type {
     ($(#[$meta:meta])* $name:ident, $validate:path) => {
         $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-        #[serde(try_from = "String")]
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(String);
 
         impl $name {
@@ -94,12 +91,6 @@ macro_rules! name_type {
         impl From<$name> for String {
             fn from(name: $name) -> String {
                 name.0
-            }
-        }
-
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(&self.0)
             }
         }
 
@@ -160,7 +151,7 @@ name_type!(
 );
 
 /// Identifies one interface instance: an interface on an entity.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Data)]
 pub struct InstanceKey {
     pub entity: EntityId,
     pub interface: InterfaceName,
@@ -217,8 +208,8 @@ mod tests {
     }
 
     #[test]
-    fn deserializing_validates() {
-        let error = crate::from_value::<EntityId>(&crate::Value::from("Bad")).unwrap_err();
+    fn decoding_validates() {
+        let error = EntityId::from_value(crate::Value::from("Bad")).unwrap_err();
         assert!(error.to_string().contains("invalid character"), "{error}");
     }
 }

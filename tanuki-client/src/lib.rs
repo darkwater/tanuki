@@ -16,7 +16,7 @@ mod ws;
 
 pub use client::Client;
 pub use connection::Connection;
-pub use error::{ConnectionError, RequestError};
+pub use error::{CallError, ConnectionError, RequestError};
 pub use provided::{ProvidedState, RawProvided};
 pub use routes::Dispatch;
 pub use watch::{

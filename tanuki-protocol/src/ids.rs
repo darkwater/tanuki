@@ -3,15 +3,12 @@
 
 use core::fmt;
 
-use serde::{Deserialize, Serialize};
-
 use crate::{Data, DataError, Type, Value};
 
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-        #[serde(transparent)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(pub u64);
 
         /// IDs are opaque: `Int` by bit reinterpretation, a lossless bijection.

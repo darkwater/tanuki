@@ -6,7 +6,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use tanuki_protocol::{
-    CallError, CallId, Change, ClientMessage, ClientName, Instance, InstanceKey, OpError,
+    CallId, Change, ClientMessage, ClientName, Instance, InstanceKey, OpError, RemoteError,
     RequestId, ServerMessage, SessionId, Timestamp,
 };
 use tracing::{debug, warn};
@@ -188,7 +188,7 @@ impl Core {
                         pending.caller,
                         ServerMessage::Reply {
                             request: pending.request,
-                            result,
+                            result: result.map_err(RemoteError::from),
                         },
                     );
                 }
@@ -239,7 +239,7 @@ impl Core {
                 pending.caller,
                 ServerMessage::Reply {
                     request: pending.request,
-                    result: Err(CallError::ProviderGone),
+                    result: Err(RemoteError::ProviderGone),
                 },
             );
         }
@@ -254,7 +254,7 @@ impl Core {
                 pending.caller,
                 ServerMessage::Reply {
                     request: pending.request,
-                    result: Err(CallError::Timeout),
+                    result: Err(RemoteError::Timeout),
                 },
             );
         }

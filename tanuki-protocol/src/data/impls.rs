@@ -5,6 +5,7 @@
 //!   `Bytes`.
 //! - `Vec<u8>` is `Bytes` through specialization; every other `Vec<T>` is a
 //!   `List`.
+//! - `Result<T, E>` follows the enum rule: `{"ok": ..}` / `{"err": ..}`.
 //! - A negative `Value::Duration` is rejected when decoding a
 //!   `core::time::Duration` (`DataErrorKind::Negative`); encoding one beyond
 //!   `SignedDuration::MAX` saturates.
@@ -15,7 +16,9 @@ use core::hash::{BuildHasher, Hash};
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::{Data, DataError, DataErrorKind, PathSegment, Type, Value, ValueKind};
+use crate::{
+    __private, Data, DataError, DataErrorKind, PathSegment, Payload, Type, Value, ValueKind,
+};
 
 impl Data for () {
     fn to_value(&self) -> Value {
@@ -222,6 +225,40 @@ impl<T: Data> Data for Arc<T> {
 
     fn missing() -> Option<Self> {
         T::missing().map(Arc::new)
+    }
+}
+
+impl<T: Data, E: Data> Data for Result<T, E> {
+    fn to_value(&self) -> Value {
+        match self {
+            Ok(value) => __private::variant("ok", value.to_value()),
+            Err(error) => __private::variant("err", error.to_value()),
+        }
+    }
+
+    fn from_value(value: Value) -> Result<Self, DataError> {
+        match value {
+            Value::String(name) => Err(__private::unknown_variant(name)),
+            Value::Map(map) => {
+                let (name, payload) = __private::single_entry(map)?;
+                match name.as_str() {
+                    "ok" => __private::in_variant("ok", || T::from_value(payload).map(Ok)),
+                    "err" => __private::in_variant("err", || E::from_value(payload).map(Err)),
+                    _ => Err(__private::unknown_variant(name)),
+                }
+            }
+            other => Err(__private::expected_enum(&other)),
+        }
+    }
+
+    fn describe() -> Type {
+        __private::enum_type(
+            "Result",
+            [
+                __private::variant_desc("ok", Payload::Newtype(T::describe())),
+                __private::variant_desc("err", Payload::Newtype(E::describe())),
+            ],
+        )
     }
 }
 

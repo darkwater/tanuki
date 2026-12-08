@@ -2,7 +2,7 @@ use alloc::vec;
 use core::time::Duration;
 
 use tanuki_protocol::{
-    CallError, CallId, ClientMessage, ClientName, Handshake, InstanceKey, MAX_FRAME, OpError,
+    CallId, ClientMessage, ClientName, Handshake, InstanceKey, MAX_FRAME, OpError, ProviderError,
     Query, RequestId, ServerMessage, SessionId, Value, decode_messagepack, encode_messagepack,
 };
 
@@ -193,7 +193,7 @@ fn ret_replaces_a_too_large_result() {
         client(&returned.frame),
         ClientMessage::Return {
             call: CallId(3),
-            result: Err(CallError::TooLarge)
+            result: Err(ProviderError::TooLarge)
         }
     );
 
@@ -204,20 +204,6 @@ fn ret_replaces_a_too_large_result() {
         ClientMessage::Return {
             call: CallId(4),
             result: Ok(Value::Null)
-        }
-    );
-}
-
-#[test]
-fn ret_replaces_an_unencodable_result() {
-    let mut core = welcomed();
-    let returned = core.ret(CallId(3), Err(CallError::Disconnected));
-    assert!(matches!(returned.replaced, Some(FrameError::Encode(_))));
-    assert_eq!(
-        client(&returned.frame),
-        ClientMessage::Return {
-            call: CallId(3),
-            result: Err(CallError::TooLarge)
         }
     );
 }

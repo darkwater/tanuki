@@ -1,31 +1,25 @@
 //! Wire messages.
 //!
-//! Enums are externally tagged (`{"provide": {...}}`). Internal tagging would
-//! make Serde buffer the message, which hides from [`Value`] whether the
-//! format is human-readable and breaks MessagePack bytes.
+//! Messages are [`Data`]: enums are externally tagged with kebab-case variant
+//! names (`{"set-offline": {...}}`), structs are maps with field names.
 
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use serde::{Deserialize, Serialize};
-
 use crate::{
-    CallError, CallId, Change, ClientName, InstanceEntry, InstanceKey, MethodName, OpError, Query,
-    RequestId, SessionId, SubscriptionId, Value,
+    CallId, Change, ClientName, Data, InstanceEntry, InstanceKey, MethodName, OpError,
+    ProviderError, Query, RemoteError, RequestId, SessionId, SubscriptionId, Value,
 };
 
-/// The first message on a connection. Its frame type (text or binary) picks
-/// the codec for everything the server sends on that connection.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// The first message on a connection, in a binary frame like every message.
+#[derive(Clone, Debug, PartialEq, Data)]
 pub enum Handshake {
     Hello { client: ClientName },
 }
 
 /// Every message after the handshake. Each one except `Return` gets exactly
 /// one answer: `Done` or `Reply`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Data)]
 pub enum ClientMessage {
     Provide {
         request: RequestId,
@@ -57,24 +51,18 @@ pub enum ClientMessage {
         /// Named arguments, normally a map.
         args: Value,
         /// Overrides the server's default call timeout.
-        #[serde(
-            default,
-            rename = "timeout_ms",
-            with = "millis",
-            skip_serializing_if = "Option::is_none"
-        )]
         timeout: Option<Duration>,
     },
     /// A provider's answer to an `Invoke`.
     Return {
         call: CallId,
-        result: Result<Value, CallError>,
+        result: Result<Value, ProviderError>,
     },
     /// Answered by a `Snapshot`, followed by `Done`.
     Subscribe {
         request: RequestId,
         subscription: SubscriptionId,
-        #[serde(default)]
+        #[data(default)]
         query: Query,
     },
     Unsubscribe {
@@ -83,8 +71,7 @@ pub enum ClientMessage {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Data)]
 pub enum ServerMessage {
     Welcome {
         session: SessionId,
@@ -95,7 +82,7 @@ pub enum ServerMessage {
     },
     Reply {
         request: RequestId,
-        result: Result<Value, CallError>,
+        result: Result<Value, RemoteError>,
     },
     /// A call for an instance this session provides.
     Invoke {
@@ -117,32 +104,4 @@ pub enum ServerMessage {
         subscription: SubscriptionId,
         change: Change,
     },
-}
-
-mod millis {
-    use core::time::Duration;
-
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    #[expect(
-        clippy::ref_option,
-        reason = "signature required by serde(with) for an Option field"
-    )]
-    pub fn serialize<S: Serializer>(
-        timeout: &Option<Duration>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match timeout {
-            Some(timeout) => {
-                serializer.serialize_u64(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX))
-            }
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<Duration>, D::Error> {
-        Ok(Option::<u64>::deserialize(deserializer)?.map(Duration::from_millis))
-    }
 }

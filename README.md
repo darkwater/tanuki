@@ -42,13 +42,16 @@ cargo run -p tanukid       # listens on 127.0.0.1:5167; set TANUKI_LISTEN to cha
 Connect a WebSocket to `/ws`. Clients speak MessagePack in binary frames,
 one message per frame; a text frame closes the connection with code 1003. The
 first frame is the handshake. The messages below are shown in JSON-like
-notation for the MessagePack maps they are (bytes are MessagePack `bin`,
-which JSON can't show):
+notation for the MessagePack maps they are: enums are single-entry maps with
+kebab-case variant names (`{"set-offline": {..}}`), results are `{"ok": ..}` or
+`{"err": ..}`, bytes are `bin`, timestamps are the MessagePack timestamp
+extension (−1) and durations extension 1, which JSON can't show:
 
 ```
 {"hello": {"client": "desk script"}}
 {"subscribe": {"request": 1, "subscription": 1, "query": {}}}
 {"provide": {"request": 2, "key": {"entity": "desk", "interface": "tanuki.on_off"}, "properties": {"on": true}}}
+{"call": {"request": 3, "key": {"entity": "desk", "interface": "tanuki.on_off"}, "method": "set", "args": {"on": false}, "timeout": <1.5 s duration>}}
 ```
 
 ## Checks
@@ -59,4 +62,5 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknown-none-elf
 cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
+cargo build -p tanuki-client --no-default-features
 ```

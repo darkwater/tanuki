@@ -208,7 +208,7 @@ mod tests {
     use std::time::Duration;
 
     use tanuki_protocol::{
-        CallError, Change, ClientMessage, InstanceKey, Provider, Query, RequestId, ServerMessage,
+        Change, ClientMessage, InstanceKey, Provider, Query, RemoteError, RequestId, ServerMessage,
         SessionId, SubscriptionId, Value,
     };
     use tokio::sync::mpsc;
@@ -344,7 +344,7 @@ mod tests {
             caller.recv().await,
             ServerMessage::Reply {
                 request: RequestId(7),
-                result: Err(CallError::Timeout),
+                result: Err(RemoteError::Timeout),
             }
         );
     }

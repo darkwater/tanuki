@@ -407,3 +407,57 @@ fn compile_fail() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/compile-fail/*.rs");
 }
+
+#[test]
+fn result_follows_the_enum_rule() {
+    round_trip(Ok::<u8, String>(5), map([("ok", Value::Int(5))]));
+    round_trip(
+        Err::<u8, String>("bad".into()),
+        map([("err", "bad".into())]),
+    );
+    round_trip(Ok::<(), ()>(()), map([("ok", Value::Null)]));
+
+    // Strict about the shape, like derived enums.
+    assert!(matches!(
+        Result::<u8, u8>::from_value("ok".into()).unwrap_err().kind,
+        DataErrorKind::UnknownVariant(name) if name == "ok"
+    ));
+    assert!(matches!(
+        Result::<u8, u8>::from_value(map([("Ok", 1.into())]))
+            .unwrap_err()
+            .kind,
+        DataErrorKind::UnknownVariant(_)
+    ));
+    assert!(matches!(
+        Result::<u8, u8>::from_value(map([("ok", 1.into()), ("err", 2.into())]))
+            .unwrap_err()
+            .kind,
+        DataErrorKind::NotSingleEntry { len: 2 }
+    ));
+    assert!(Result::<u8, u8>::from_value(Value::Int(1)).is_err());
+
+    // The error carries the path through the variant.
+    let error = Result::<u8, String>::from_value(map([("ok", "x".into())])).unwrap_err();
+    assert_eq!(error.path, [PathSegment::Variant("ok".into())]);
+    assert_eq!(error.to_string(), ".ok: expected int, found string");
+}
+
+#[test]
+fn describe_result() {
+    assert_eq!(
+        Result::<u8, String>::describe(),
+        Type::Enum {
+            name: "Result".into(),
+            variants: vec![
+                Variant {
+                    name: "ok".into(),
+                    payload: Payload::Newtype(Type::Int)
+                },
+                Variant {
+                    name: "err".into(),
+                    payload: Payload::Newtype(Type::String)
+                },
+            ]
+        }
+    );
+}

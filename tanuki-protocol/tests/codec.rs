@@ -1,451 +1,451 @@
-//! The MessagePack codec: encoding rules, agreement with `to_value`, byte
-//! compatibility with `rmp-serde`, and robustness against hostile input.
+//! The MessagePack codec: encoding rules with golden bytes, round trips, and
+//! robustness against hostile input.
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tanuki_protocol::*;
 
-/// Serializes through `serialize_bytes`, like `serde_bytes`.
-#[derive(Debug, Clone, PartialEq)]
-struct Blob(Vec<u8>);
-
-impl Serialize for Blob {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(&self.0)
-    }
+fn bytes(hex: &str) -> Vec<u8> {
+    let hex: String = hex.split_whitespace().collect();
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
 }
 
-impl<'de> Deserialize<'de> for Blob {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl serde::de::Visitor<'_> for Visitor {
-            type Value = Blob;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("bytes")
-            }
-            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Blob, E> {
-                Ok(Blob(v.to_vec()))
-            }
-        }
-        deserializer.deserialize_bytes(Visitor)
-    }
+fn map<const N: usize>(entries: [(&str, Value); N]) -> Value {
+    entries.into_iter().collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Record {
-    id: u8,
-    name: String,
-    level: Option<i32>,
-    history: Vec<i64>,
+fn timestamp(secs: i64, nanos: i32) -> Value {
+    Value::Timestamp(Timestamp::new(secs, nanos).unwrap())
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-enum Shape {
-    Unit,
-    Newtype(i32),
-    Tuple(u8, String),
-    Struct { x: i64, ok: bool },
+fn duration(secs: i64, nanos: i32) -> Value {
+    Value::Duration(SignedDuration::new(secs, nanos))
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Marker;
+/// Encodes to exactly `expected` and decodes back.
+#[track_caller]
+fn golden(value: Value, expected: &str) {
+    let encoded = encode(&value).unwrap();
+    assert_eq!(encoded, bytes(expected), "encoding {value:?}");
+    assert_eq!(decode(&encoded).unwrap(), value, "decoding {expected}");
+}
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Id(i32);
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Everything {
-    record: Record,
-    shapes: Vec<Shape>,
-    blob: Blob,
-    map: BTreeMap<String, Vec<Option<bool>>>,
-    float: f64,
-    tuple: (u8, i8, String),
-    id: Id,
-    unit: (),
-    some: Option<Option<i32>>,
-    value: Value,
+#[track_caller]
+fn rejects(input: &str) -> DecodeError {
+    decode(&bytes(input)).unwrap_err()
 }
 
 fn sample_value() -> Value {
-    let mut map = BTreeMap::new();
-    map.insert(
-        "list".to_string(),
-        Value::List(vec![
-            Value::Null,
-            Value::Bool(true),
-            Value::Int(-5),
-            Value::Float(2.5),
-        ]),
-    );
-    map.insert("bytes".to_string(), Value::Bytes(vec![1, 2, 3]));
-    map.insert("text".to_string(), Value::String("héllo".into()));
-    Value::Map(map)
+    map([
+        (
+            "list",
+            Value::List(vec![
+                Value::Null,
+                Value::Bool(true),
+                Value::Int(-5),
+                Value::Float(2.5),
+            ]),
+        ),
+        ("bytes", Value::Bytes(vec![1, 2, 3])),
+        ("text", Value::String("héllo".into())),
+        ("at", timestamp(1_700_000_000, 123)),
+        ("for", duration(3, 0)),
+    ])
 }
 
-fn record() -> Record {
-    Record {
-        id: 7,
-        name: "hi".into(),
-        level: Some(-3),
-        history: vec![1, 2, 300],
-    }
-}
-
-fn everything() -> Everything {
-    Everything {
-        record: record(),
-        shapes: vec![
-            Shape::Unit,
-            Shape::Newtype(1),
-            Shape::Tuple(2, "z".into()),
-            Shape::Struct { x: 3, ok: false },
-        ],
-        blob: Blob(vec![1, 2]),
-        map: BTreeMap::from([("k".to_string(), vec![Some(true), None])]),
-        float: 0.1,
-        tuple: (1, -1, "t".into()),
-        id: Id(9),
-        unit: (),
-        some: Some(Some(1)),
-        value: sample_value(),
-    }
-}
-
-/// Calls `$check(name, value)` for a representative corpus. `$check` is a
-/// generic function, so each case can have its own type. Types whose `Value`
-/// does not exist (integers above `i64`) are in `corpus_beyond_value!`.
-macro_rules! corpus {
-    ($check:ident) => {
-        $check("struct", record());
-        $check(
-            "struct with none",
-            Record {
-                level: None,
-                ..record()
-            },
-        );
-        $check("unit variant", Shape::Unit);
-        $check("newtype variant", Shape::Newtype(5));
-        $check("tuple variant", Shape::Tuple(1, "x".into()));
-        $check("struct variant", Shape::Struct { x: -1, ok: true });
-        $check("bytes", Blob(vec![0, 1, 255]));
-        $check("empty bytes", Blob(vec![]));
-        $check("bin16", Blob(vec![9; 300]));
-        $check("bin32", Blob(vec![9; 70_000]));
-        $check("list of u8 is a list", vec![1u8, 2, 3]);
-        $check("fixstr", "x".repeat(31));
-        $check("str8", "x".repeat(40));
-        $check("str16", "x".repeat(300));
-        $check("str32", "x".repeat(70_000));
-        $check("fixarray", vec![1i32; 15]);
-        $check("array16", vec![1i32; 20]);
-        $check("array32", vec![1i32; 70_000]);
-        for int in [
-            0i64,
-            1,
-            127,
-            128,
-            255,
-            256,
-            65_535,
-            65_536,
-            i64::from(u32::MAX),
-            i64::from(u32::MAX) + 1,
-            i64::MAX,
-            -1,
-            -32,
-            -33,
-            -128,
-            -129,
-            -32_768,
-            -32_769,
-            i64::from(i32::MIN),
-            i64::from(i32::MIN) - 1,
-            i64::MIN,
-        ] {
-            $check(&format!("i64 {int}"), int);
-        }
-        $check("u8", 200u8);
-        $check("i8", -100i8);
-        $check("u32", u32::MAX);
-        for float in [0.0f64, 1.0, 1.5, -2.25, 1e300, f64::MIN_POSITIVE, 3.0] {
-            $check(&format!("f64 {float}"), float);
-        }
-        $check("f32", 1.5f32);
-        $check("bool", true);
-        $check("unit", ());
-        $check("newtype struct", Id(4));
-        $check("tuple", (1u8, "a".to_string(), -2i8));
-        $check("some", Some(5i32));
-        $check("none", None::<i32>);
-        $check(
-            "map",
-            BTreeMap::from([("k".to_string(), vec![Some(true), None])]),
-        );
-        $check("value", sample_value());
-        $check("everything", everything());
+#[test]
+fn a_small_message_has_the_expected_bytes() {
+    let hello = Handshake::Hello {
+        client: "x".parse().unwrap(),
     };
-}
-
-fn decode<T: DeserializeOwned>(bytes: &[u8]) -> T {
-    decode_messagepack(bytes).unwrap()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().take(48).map(|b| format!("{b:02x}")).collect()
-}
-
-#[test]
-fn corpus_round_trips_and_decodes_to_the_value_of_to_value() {
-    fn check<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(name: &str, x: T) {
-        let bytes = encode_messagepack(&x).unwrap();
-        assert_eq!(decode::<T>(&bytes), x, "{name}: round trip");
-        assert_eq!(
-            decode::<Value>(&bytes),
-            to_value(&x).unwrap(),
-            "{name}: Value of the bytes differs from to_value"
-        );
-        // And the Value converts back to the same type.
-        assert_eq!(
-            from_value::<T>(&decode::<Value>(&bytes)).unwrap(),
-            x,
-            "{name}: from_value"
-        );
-    }
-    corpus!(check);
-}
-
-#[test]
-fn integers_beyond_i64_round_trip_but_are_not_values() {
-    let bytes = encode_messagepack(&u64::MAX).unwrap();
     assert_eq!(
-        bytes,
-        [0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+        encode_messagepack(&hello).unwrap(),
+        bytes("81 a5 68656c6c6f  81 a6 636c69656e74 a1 78"),
+        "{{\"hello\": {{\"client\": \"x\"}}}}"
     );
-    assert_eq!(decode::<u64>(&bytes), u64::MAX);
-    assert!(matches!(
-        decode_messagepack::<Value>(&bytes),
-        Err(CodecError::MessagePackDecode(_))
-    ));
-    assert!(matches!(
-        encode_messagepack(&u128::MAX),
-        Err(CodecError::MessagePackEncode(
-            EncodeError::UnsupportedInteger
-        ))
-    ));
+
+    let done = ServerMessage::Done {
+        request: RequestId(3),
+        result: Err(OpError::NotProvider),
+    };
+    let encoded = encode_messagepack(&done).unwrap();
+    assert_eq!(
+        encoded,
+        bytes(
+            "81 a4 646f6e65  82 a7 72657175657374 03  a6 726573756c74 \
+             81 a3 657272 ac 6e6f742d70726f7669646572"
+        ),
+        r#"done: request 3, result err "not-provider""#
+    );
+    assert_eq!(decode_messagepack::<ServerMessage>(&encoded).unwrap(), done);
 }
 
-/// The bytes equal `rmp_serde::to_vec_named` for the whole corpus. The one
-/// intentional difference is a unit struct: `rmp-serde` writes an empty array,
-/// we write `nil` because that is what `to_value` produces (`Value::Null`),
-/// and the spec says the `Value` of a type is exactly what the codec encodes.
 #[test]
-fn encoding_is_byte_identical_to_rmp_serde() {
-    fn check<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(name: &str, x: T) {
-        let ours = encode_messagepack(&x).unwrap();
-        let theirs = rmp_serde::to_vec_named(&x).unwrap();
-        assert_eq!(hex(&ours), hex(&theirs), "{name}");
-        assert_eq!(ours, theirs, "{name}");
-        // What rmp-serde wrote is also readable.
-        assert_eq!(decode::<T>(&theirs), x, "{name}: decoding rmp-serde bytes");
-    }
-    corpus!(check);
-
-    assert_eq!(rmp_serde::to_vec_named(&Marker).unwrap(), [0x90]);
-    assert_eq!(encode_messagepack(&Marker).unwrap(), [0xc0]);
-    assert_eq!(decode::<Marker>(&[0xc0]), Marker);
-    assert_eq!(to_value(&Marker).unwrap(), Value::Null);
+fn scalars_have_the_expected_bytes() {
+    golden(Value::Null, "c0");
+    golden(Value::Bool(false), "c2");
+    golden(Value::Bool(true), "c3");
+    golden(Value::Float(1.0), "cb 3ff0000000000000");
+    golden(Value::String("".into()), "a0");
+    golden(Value::String("hé".into()), "a3 68c3a9");
+    golden(Value::Bytes(vec![7]), "c4 01 07");
+    golden(Value::Bytes(vec![]), "c4 00");
+    golden(Value::List(vec![]), "90");
+    golden(Value::List(vec![1.into(), "a".into()]), "92 01 a1 61");
+    golden(Value::Map(BTreeMap::new()), "80");
+    golden(
+        map([("b", 2.into()), ("a", 1.into())]),
+        "82 a1 61 01 a1 62 02",
+    );
 }
 
 #[test]
 fn integers_use_the_smallest_encoding_and_decode_from_any_width() {
-    let cases: [(i64, &[u8]); 10] = [
-        (0, &[0x00]),
-        (127, &[0x7f]),
-        (128, &[0xcc, 0x80]),
-        (256, &[0xcd, 0x01, 0x00]),
-        (65_536, &[0xce, 0x00, 0x01, 0x00, 0x00]),
-        (-1, &[0xff]),
-        (-32, &[0xe0]),
-        (-33, &[0xd0, 0xdf]),
-        (-129, &[0xd1, 0xff, 0x7f]),
-        (-32_769, &[0xd2, 0xff, 0xff, 0x7f, 0xff]),
+    let cases: [(i64, &str); 14] = [
+        (0, "00"),
+        (127, "7f"),
+        (128, "cc 80"),
+        (255, "cc ff"),
+        (256, "cd 0100"),
+        (65_536, "ce 00010000"),
+        (i64::from(u32::MAX) + 1, "cf 0000000100000000"),
+        (i64::MAX, "cf 7fffffffffffffff"),
+        (-1, "ff"),
+        (-32, "e0"),
+        (-33, "d0 df"),
+        (-129, "d1 ff7f"),
+        (-32_769, "d2 ffff7fff"),
+        (i64::MIN, "d3 8000000000000000"),
     ];
-    for (int, bytes) in cases {
-        assert_eq!(encode_messagepack(&int).unwrap(), bytes);
-        assert_eq!(decode::<i64>(bytes), int);
+    for (int, expected) in cases {
+        golden(Value::Int(int), expected);
     }
     // Wider than necessary is fine to read.
-    assert_eq!(decode::<u8>(&[0xcf, 0, 0, 0, 0, 0, 0, 0, 5]), 5);
-    assert_eq!(decode::<i64>(&[0xd3, 0, 0, 0, 0, 0, 0, 0, 5]), 5);
-    assert_eq!(decode::<Value>(&[0xcd, 0, 5]), Value::Int(5));
-    // But not out of range.
-    assert!(decode_messagepack::<u8>(&[0xcd, 0x01, 0x00]).is_err());
-    assert!(decode_messagepack::<u8>(&[0xff]).is_err());
+    assert_eq!(
+        decode(&bytes("cf 0000000000000005")).unwrap(),
+        Value::Int(5)
+    );
+    assert_eq!(
+        decode(&bytes("d3 0000000000000005")).unwrap(),
+        Value::Int(5)
+    );
+    assert_eq!(decode(&bytes("cd 0005")).unwrap(), Value::Int(5));
 }
 
 #[test]
-fn floats_stay_floats() {
-    assert_eq!(
-        encode_messagepack(&1.0f64).unwrap(),
-        [0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]
-    );
-    assert_eq!(
-        encode_messagepack(&1.0f32).unwrap(),
-        [0xca, 0x3f, 0x80, 0, 0]
-    );
-    assert_eq!(
-        decode::<Value>(&encode_messagepack(&1.0f64).unwrap()),
-        Value::Float(1.0)
-    );
-    let nan = encode_messagepack(&f64::NAN).unwrap();
-    assert!(matches!(decode::<Value>(&nan), Value::Float(f) if f.is_nan()));
-    let inf = encode_messagepack(&f64::INFINITY).unwrap();
-    assert_eq!(decode::<Value>(&inf), Value::Float(f64::INFINITY));
-}
-
-#[test]
-fn enums_use_strings_and_single_entry_maps() {
-    assert_eq!(
-        encode_messagepack(&Shape::Unit).unwrap(),
-        [0xa4, b'U', b'n', b'i', b't']
-    );
-    let newtype = encode_messagepack(&Shape::Newtype(1)).unwrap();
-    assert_eq!(newtype[0], 0x81);
-    let value = decode::<Value>(&newtype);
-    assert_eq!(value, [("Newtype", Value::Int(1))].into_iter().collect());
-    // A unit variant may also arrive as a one-entry map holding nil.
-    assert_eq!(
-        decode::<Shape>(&[0x81, 0xa4, b'U', b'n', b'i', b't', 0xc0]),
-        Shape::Unit
-    );
-    // But not a bare string for a variant with content, nor a bigger map.
-    assert!(
-        decode_messagepack::<Shape>(&[0xa7, b'N', b'e', b'w', b't', b'y', b'p', b'e']).is_err()
-    );
-    assert!(decode_messagepack::<Shape>(&[0x80]).is_err());
-    assert!(decode_messagepack::<Shape>(&[0x82, 0xa1, b'a', 0xc0, 0xa1, b'b', 0xc0]).is_err());
-    assert!(decode_messagepack::<Shape>(&[0x05]).is_err());
-}
-
-#[test]
-fn bytes_are_bin_and_read_as_sequences_of_u8_too() {
-    assert_eq!(
-        encode_messagepack(&Blob(vec![1, 2])).unwrap(),
-        [0xc4, 2, 1, 2]
-    );
-    assert_eq!(encode_messagepack(&vec![1u8, 2]).unwrap(), [0x92, 1, 2]);
-    assert_eq!(decode::<Value>(&[0xc4, 2, 1, 2]), Value::Bytes(vec![1, 2]));
-    assert_eq!(decode::<Vec<u8>>(&[0xc4, 2, 1, 2]), vec![1, 2]);
-    assert_eq!(decode::<[u8; 2]>(&[0xc4, 2, 1, 2]), [1, 2]);
-    assert_eq!(decode::<Blob>(&[0xc4, 2, 1, 2]), Blob(vec![1, 2]));
-}
-
-#[test]
-fn extension_types_and_reserved_markers_are_rejected() {
-    for bytes in [&[0xd4, 1, 0][..], &[0xc7, 0, 1], &[0xc1]] {
-        assert!(decode_messagepack::<Value>(bytes).is_err());
+fn floats_stay_floats_and_f32_is_read() {
+    assert_eq!(decode(&bytes("ca 3fc00000")).unwrap(), Value::Float(1.5));
+    let nan = encode(&Value::Float(f64::NAN)).unwrap();
+    assert!(matches!(decode(&nan).unwrap(), Value::Float(f) if f.is_nan()));
+    for float in [f64::INFINITY, f64::NEG_INFINITY, -0.0, 1e300] {
+        golden_round_trip(Value::Float(float));
     }
+}
+
+#[track_caller]
+fn golden_round_trip(value: Value) {
+    assert_eq!(decode(&encode(&value).unwrap()).unwrap(), value);
+}
+
+#[test]
+fn timestamps_use_the_smallest_messagepack_form() {
+    // ts32: no nanoseconds, seconds in `u32`.
+    golden(timestamp(0, 0), "d6 ff 00000000");
+    golden(timestamp(1_700_000_000, 0), "d6 ff 6553f100");
+    // ts64: nanoseconds, or seconds beyond `u32`, below 2^34.
+    golden(timestamp(1, 500_000_000), "d7 ff 7735940000000001");
+    golden(timestamp(1 << 32, 0), "d7 ff 0000000100000000");
+    // ts96: seconds before 1970 or from 2^34 on.
+    golden(timestamp(1 << 34, 0), "c7 0c ff 00000000 0000000400000000");
+    // Before 1970 jiff's nanoseconds are negative; MessagePack's never are,
+    // so -1.5 s is -2 s plus 0.5 s.
+    golden(
+        timestamp(-1, -500_000_000),
+        "c7 0c ff 1dcd6500 fffffffffffffffe",
+    );
+    golden(timestamp(-1, 0), "c7 0c ff 00000000 ffffffffffffffff");
+    golden(timestamp(-2, -1), "c7 0c ff 3b9ac9ff fffffffffffffffd");
+}
+
+#[test]
+fn timestamps_round_trip_across_the_range() {
+    golden_round_trip(Value::Timestamp(Timestamp::MIN));
+    golden_round_trip(Value::Timestamp(Timestamp::MAX));
+    let mut rng = XorShift(0x1234_5678_9abc_def1);
+    for _ in 0..5_000 {
+        let secs = i64::try_from(rng.next() % 400_000_000_000).unwrap() - 150_000_000_000;
+        let nanos = i32::try_from(rng.next() % 1_000_000_000).unwrap();
+        let nanos = if secs < 0 { -nanos } else { nanos };
+        golden_round_trip(timestamp(secs, nanos));
+    }
+}
+
+#[test]
+fn timestamps_decode_from_any_valid_form() {
+    // ts96 holding something a smaller form would do.
+    assert_eq!(
+        decode(&bytes("c7 0c ff 00000000 0000000000000001")).unwrap(),
+        timestamp(1, 0)
+    );
+    // ts64 with nanoseconds, from a foreign encoder, also as ext8.
+    assert_eq!(
+        decode(&bytes("c7 08 ff 7735940000000001")).unwrap(),
+        timestamp(1, 500_000_000)
+    );
+}
+
+#[test]
+fn invalid_timestamps_are_rejected() {
+    // Nanoseconds of a second or more, in ts64 and ts96.
+    let packed = u64::from(1_000_000_000u32) << 34;
     assert!(matches!(
-        decode_messagepack::<Value>(&[0xd4, 1, 0]),
-        Err(CodecError::MessagePackDecode(
-            DecodeError::UnsupportedExtension
-        ))
+        decode(&[&bytes("d7 ff")[..], &packed.to_be_bytes()].concat()),
+        Err(DecodeError::InvalidTimestamp(_))
     ));
     assert!(matches!(
-        decode_messagepack::<Value>(&[0xc1]),
-        Err(CodecError::MessagePackDecode(DecodeError::ReservedMarker))
+        rejects("c7 0c ff 3b9aca00 0000000000000000"),
+        DecodeError::InvalidTimestamp(_)
     ));
+    // Outside jiff's range.
+    assert!(matches!(
+        rejects("c7 0c ff 00000000 7fffffffffffffff"),
+        DecodeError::InvalidTimestamp(_)
+    ));
+    assert!(matches!(
+        rejects("c7 0c ff 00000000 8000000000000000"),
+        DecodeError::InvalidTimestamp(_)
+    ));
+    // Not one of the three sizes.
+    assert!(matches!(
+        rejects("d5 ff 0000"),
+        DecodeError::InvalidTimestamp(_)
+    ));
+    assert!(matches!(
+        rejects("c7 05 ff 0000000000"),
+        DecodeError::InvalidTimestamp(_)
+    ));
+}
+
+#[test]
+fn durations_use_nanoseconds_when_they_fit() {
+    golden(duration(0, 0), "d7 01 0000000000000000");
+    golden(duration(1, 500_000_000), "d7 01 0000000059682f00");
+    golden(duration(0, -1), "d7 01 ffffffffffffffff");
+    golden(
+        Value::Duration(SignedDuration::from_nanos(i64::MIN)),
+        "d7 01 8000000000000000",
+    );
+    golden(
+        Value::Duration(SignedDuration::from_nanos(i64::MAX)),
+        "d7 01 7fffffffffffffff",
+    );
+}
+
+#[test]
+fn durations_beyond_i64_nanoseconds_use_seconds_and_nanoseconds() {
+    golden(
+        Value::Duration(SignedDuration::MAX),
+        "c7 0c 01 7fffffffffffffff 3b9ac9ff",
+    );
+    golden(
+        Value::Duration(SignedDuration::MIN),
+        "c7 0c 01 8000000000000000 c4653601",
+    );
+    golden(
+        duration(-10_000_000_000, -5),
+        "c7 0c 01 fffffffdabf41c00 fffffffb",
+    );
+    golden_round_trip(duration(10_000_000_000, 7));
+}
+
+#[test]
+fn durations_decode_from_both_forms() {
+    assert_eq!(
+        decode(&bytes("c7 0c 01 0000000000000001 00000000")).unwrap(),
+        duration(1, 0)
+    );
+}
+
+#[test]
+fn invalid_durations_are_rejected() {
+    // Nanoseconds of a second or more.
+    assert!(matches!(
+        rejects("c7 0c 01 0000000000000001 3b9aca00"),
+        DecodeError::InvalidDuration(_)
+    ));
+    assert!(matches!(
+        rejects("c7 0c 01 0000000000000001 c4653600"),
+        DecodeError::InvalidDuration(_)
+    ));
+    // Seconds and nanoseconds with different signs.
+    assert!(matches!(
+        rejects("c7 0c 01 0000000000000001 ffffffff"),
+        DecodeError::InvalidDuration(_)
+    ));
+    assert!(matches!(
+        rejects("c7 0c 01 ffffffffffffffff 00000001"),
+        DecodeError::InvalidDuration(_)
+    ));
+    // Not one of the two sizes.
+    assert!(matches!(
+        rejects("d6 01 00000000"),
+        DecodeError::InvalidDuration(_)
+    ));
+}
+
+#[test]
+fn unknown_extension_types_and_the_reserved_marker_are_rejected() {
+    assert_eq!(rejects("d4 02 00"), DecodeError::UnsupportedExtension(2));
+    assert_eq!(rejects("d4 00 00"), DecodeError::UnsupportedExtension(0));
+    assert_eq!(rejects("c7 00 7f"), DecodeError::UnsupportedExtension(127));
+    assert_eq!(rejects("c1"), DecodeError::ReservedMarker);
+}
+
+#[test]
+fn integers_above_i64_are_rejected() {
+    assert_eq!(rejects("cf 8000000000000000"), DecodeError::IntegerOverflow);
+    assert_eq!(rejects("cf ffffffffffffffff"), DecodeError::IntegerOverflow);
+    assert_eq!(
+        decode(&bytes("cf 7fffffffffffffff")).unwrap(),
+        Value::Int(i64::MAX)
+    );
+}
+
+#[test]
+fn map_keys_must_be_unique_strings() {
+    assert_eq!(rejects("81 01 02"), DecodeError::NonStringKey);
+    assert_eq!(rejects("81 c4 01 61 02"), DecodeError::NonStringKey);
+    assert_eq!(rejects("81 c0 02"), DecodeError::NonStringKey);
+    assert_eq!(
+        rejects("82 a1 61 01 a1 61 02"),
+        DecodeError::DuplicateKey("a".into())
+    );
 }
 
 #[test]
 fn invalid_utf8_is_an_error_with_its_source() {
-    let err = decode_messagepack::<String>(&[0xa2, 0xff, 0xfe]).unwrap_err();
+    let error = rejects("a2 fffe");
+    assert!(matches!(error, DecodeError::InvalidUtf8(_)));
+    assert!(std::error::Error::source(&error).is_some());
     assert!(matches!(
-        err,
-        CodecError::MessagePackDecode(DecodeError::InvalidUtf8(_))
-    ));
-    let source = std::error::Error::source(match &err {
-        CodecError::MessagePackDecode(inner) => inner,
-        _ => unreachable!(),
-    });
-    assert!(source.is_some());
-}
-
-#[test]
-fn unknown_length_sequences_are_an_error() {
-    struct Unsized;
-    impl Serialize for Unsized {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeSeq;
-            serializer.serialize_seq(None)?.end()
-        }
-    }
-    assert!(matches!(
-        encode_messagepack(&Unsized),
-        Err(CodecError::MessagePackEncode(EncodeError::UnknownLength))
+        rejects("81 a2 fffe 01"),
+        DecodeError::InvalidUtf8(_)
     ));
 }
 
 #[test]
 fn trailing_bytes_are_rejected() {
-    let mut bytes = encode_messagepack(&Handshake::Hello {
+    assert_eq!(rejects("c0 c0"), DecodeError::TrailingBytes);
+    assert_eq!(rejects("90 90"), DecodeError::TrailingBytes);
+    assert_eq!(rejects("01 02"), DecodeError::TrailingBytes);
+
+    let mut message = encode_messagepack(&Handshake::Hello {
         client: "x".parse().unwrap(),
     })
     .unwrap();
-    assert!(decode_messagepack::<Handshake>(&bytes).is_ok());
-    bytes.push(0xc0);
+    assert!(decode_messagepack::<Handshake>(&message).is_ok());
+    message.push(0xc0);
     assert!(matches!(
-        decode_messagepack::<Handshake>(&bytes),
-        Err(CodecError::MessagePackTrailingBytes)
-    ));
-    // Also behind a scalar and behind a complete container.
-    assert!(matches!(
-        decode_messagepack::<u8>(&[1, 2]),
-        Err(CodecError::MessagePackTrailingBytes)
-    ));
-    assert!(matches!(
-        decode_messagepack::<Value>(&[0x90, 0x90]),
-        Err(CodecError::MessagePackTrailingBytes)
+        decode_messagepack::<Handshake>(&message),
+        Err(CodecError::MessagePackDecode(DecodeError::TrailingBytes))
     ));
 }
 
 #[test]
-fn leftover_collection_elements_are_rejected() {
-    // A struct, a tuple and a fixed array that read fewer elements than the array holds.
-    assert!(decode_messagepack::<(u8, u8)>(&[0x93, 1, 2, 3]).is_err());
-    assert!(decode_messagepack::<[u8; 1]>(&[0x92, 1, 2]).is_err());
-    assert!(decode_messagepack::<(u8, u8)>(&[0x91, 1]).is_err());
+fn an_empty_input_is_an_error() {
+    assert_eq!(rejects(""), DecodeError::UnexpectedEnd);
 }
 
-/// Every strict prefix of a valid message is an error, for several target
-/// types, and none panics.
+#[test]
+fn a_message_of_the_wrong_shape_is_a_data_error() {
+    let encoded = encode(&map([("hello", map([]))])).unwrap();
+    let Err(CodecError::Data(error)) = decode_messagepack::<Handshake>(&encoded) else {
+        panic!("expected a data error");
+    };
+    assert_eq!(error.to_string(), ".hello: missing field `client`");
+    // Valid MessagePack but not a message at all.
+    assert!(matches!(
+        decode_messagepack::<Handshake>(&bytes("05")),
+        Err(CodecError::Data(_))
+    ));
+}
+
+#[test]
+fn values_and_messages_round_trip() {
+    golden_round_trip(sample_value());
+    golden_round_trip(Value::Bytes(vec![9; 300]));
+    golden_round_trip(Value::Bytes(vec![9; 70_000]));
+    golden_round_trip(Value::String("x".repeat(31)));
+    golden_round_trip(Value::String("x".repeat(40)));
+    golden_round_trip(Value::String("x".repeat(300)));
+    golden_round_trip(Value::String("x".repeat(70_000)));
+    golden_round_trip(Value::List(vec![1.into(); 15]));
+    golden_round_trip(Value::List(vec![1.into(); 20]));
+    golden_round_trip(Value::List(vec![1.into(); 70_000]));
+    for len in [15, 16, 70_000] {
+        let entries = (0..len).map(|i| (format!("k{i}"), Value::Int(i)));
+        golden_round_trip(Value::Map(entries.collect()));
+    }
+
+    let change = ServerMessage::Change {
+        subscription: SubscriptionId(1),
+        change: Change::Instance {
+            key: InstanceKey {
+                entity: "desk".parse().unwrap(),
+                interface: "tanuki.clipboard".parse().unwrap(),
+            },
+            instance: Instance {
+                properties: map([("content", Value::Bytes(vec![0x89, b'P', b'N', b'G']))]),
+                updated_at: "2026-12-07T12:00:00.5Z".parse().unwrap(),
+                provider: Provider::Online {
+                    client: "desktop".parse().unwrap(),
+                    session: SessionId(9),
+                },
+            },
+        },
+    };
+    let encoded = encode_messagepack(&change).unwrap();
+    assert_eq!(
+        decode_messagepack::<ServerMessage>(&encoded).unwrap(),
+        change
+    );
+}
+
+#[test]
+fn encoding_a_message_is_encoding_its_value() {
+    let call = ClientMessage::Call {
+        request: RequestId(1),
+        key: InstanceKey {
+            entity: "desk".parse().unwrap(),
+            interface: "tanuki.on_off".parse().unwrap(),
+        },
+        method: "set".parse().unwrap(),
+        args: sample_value(),
+        timeout: Some(std::time::Duration::from_millis(1500)),
+    };
+    assert_eq!(
+        encode_messagepack(&call).unwrap(),
+        encode(&call.to_value()).unwrap()
+    );
+}
+
+/// Every strict prefix of a valid message is an error and none panics.
 #[test]
 fn every_truncation_of_valid_messages_is_an_error() {
     let messages = [
-        encode_messagepack(&record()).unwrap(),
-        encode_messagepack(&everything()).unwrap(),
-        encode_messagepack(&sample_value()).unwrap(),
-        encode_messagepack(&Shape::Struct {
-            x: 70_000,
-            ok: true,
-        })
-        .unwrap(),
-        encode_messagepack(&"x".repeat(300)).unwrap(),
+        encode(&sample_value()).unwrap(),
+        encode(&Value::String("x".repeat(300))).unwrap(),
+        encode(&timestamp(-1, -500_000_000)).unwrap(),
+        encode(&duration(10_000_000_000, 7)).unwrap(),
+        encode(&Value::Int(70_000)).unwrap(),
     ];
     for message in &messages {
         for len in 0..message.len() {
             let prefix = &message[..len];
-            assert!(
-                decode_messagepack::<Value>(prefix).is_err(),
-                "Value, {len} of {}",
-                message.len()
-            );
-            assert!(decode_messagepack::<Record>(prefix).is_err());
-            assert!(decode_messagepack::<Everything>(prefix).is_err());
-            assert!(decode_messagepack::<Shape>(prefix).is_err());
-            assert!(decode_messagepack::<String>(prefix).is_err());
+            assert!(decode(prefix).is_err(), "{len} of {}", message.len());
+            assert!(decode_messagepack::<ServerMessage>(prefix).is_err());
         }
     }
 }
@@ -469,11 +469,9 @@ impl XorShift {
 }
 
 fn decode_everything(bytes: &[u8]) {
-    let _ = decode_messagepack::<Value>(bytes);
-    let _ = decode_messagepack::<Everything>(bytes);
-    let _ = decode_messagepack::<Shape>(bytes);
-    let _ = decode_messagepack::<Vec<u8>>(bytes);
-    let _ = decode_messagepack::<Option<Record>>(bytes);
+    let _ = decode(bytes);
+    let _ = decode_messagepack::<ServerMessage>(bytes);
+    let _ = decode_messagepack::<ClientMessage>(bytes);
 }
 
 #[test]
@@ -485,8 +483,18 @@ fn random_and_mutated_input_never_panics() {
         decode_everything(&bytes);
     }
     let messages = [
-        encode_messagepack(&everything()).unwrap(),
-        encode_messagepack(&sample_value()).unwrap(),
+        encode(&sample_value()).unwrap(),
+        encode_messagepack(&ClientMessage::Call {
+            request: RequestId(1),
+            key: InstanceKey {
+                entity: "desk".parse().unwrap(),
+                interface: "tanuki.on_off".parse().unwrap(),
+            },
+            method: "set".parse().unwrap(),
+            args: sample_value(),
+            timeout: Some(std::time::Duration::from_secs(1)),
+        })
+        .unwrap(),
     ];
     for message in &messages {
         for _ in 0..10_000 {
@@ -503,37 +511,26 @@ fn random_and_mutated_input_never_panics() {
 /// Length prefixes claiming gigabytes are refused before anything is
 /// allocated for them (the error comes from the input being too short).
 #[test]
-fn huge_length_prefixes_are_rejected_without_allocating() {
-    let claims: [&[u8]; 8] = [
-        &[0xdd, 0xee, 0x6b, 0x28, 0x00],
-        &[0xdd, 0xff, 0xff, 0xff, 0xff],
-        &[0xdf, 0xee, 0x6b, 0x28, 0x00],
-        &[0xdf, 0xff, 0xff, 0xff, 0xff],
-        &[0xdb, 0xee, 0x6b, 0x28, 0x00, b'a'],
-        &[0xc6, 0xee, 0x6b, 0x28, 0x00, 1],
-        &[0xdd, 0x00, 0x01, 0x00, 0x00, 0xc0],
-        &[0xde, 0xff, 0xff, 0xc0],
+fn a_length_prefix_larger_than_the_input_is_rejected_without_allocating() {
+    let claims = [
+        "dd ee6b2800",
+        "dd ffffffff",
+        "df ee6b2800",
+        "df ffffffff",
+        "db ee6b2800 61",
+        "c6 ee6b2800 01",
+        "c9 ee6b2800 01 00",
+        "dd 00010000 c0",
+        "de ffff c0",
+        "dc ffff c0",
+        "da ffff 61",
+        "c5 ffff 01",
+        "c8 ffff 01 00",
+        "d9 05 6161",
+        "a5 61",
     ];
-    for bytes in claims {
-        for result in [
-            decode_messagepack::<Value>(bytes).map(drop),
-            decode_messagepack::<Vec<u8>>(bytes).map(drop),
-            decode_messagepack::<Vec<i64>>(bytes).map(drop),
-            decode_messagepack::<BTreeMap<String, i64>>(bytes).map(drop),
-            decode_messagepack::<String>(bytes).map(drop),
-            decode_messagepack::<Blob>(bytes).map(drop),
-        ] {
-            assert!(
-                matches!(
-                    result,
-                    Err(CodecError::MessagePackDecode(
-                        DecodeError::UnexpectedEnd | DecodeError::Message(_)
-                    ))
-                ),
-                "{}: {result:?}",
-                hex(bytes)
-            );
-        }
+    for claim in claims {
+        assert_eq!(rejects(claim), DecodeError::UnexpectedEnd, "{claim}");
     }
 }
 
@@ -545,61 +542,26 @@ fn nested_arrays(depth: usize) -> Vec<u8> {
 
 #[test]
 fn nesting_is_limited_to_128_levels() {
-    assert!(decode_messagepack::<Value>(&nested_arrays(128)).is_ok());
-    assert!(matches!(
-        decode_messagepack::<Value>(&nested_arrays(129)),
-        Err(CodecError::MessagePackDecode(DecodeError::DepthLimit))
-    ));
+    assert!(decode(&nested_arrays(128)).is_ok());
+    assert_eq!(decode(&nested_arrays(129)), Err(DecodeError::DepthLimit));
     // Far deeper than the stack could take: an error, not an overflow.
-    assert!(matches!(
-        decode_messagepack::<Value>(&nested_arrays(5_000_000)),
-        Err(CodecError::MessagePackDecode(DecodeError::DepthLimit))
-    ));
-    // The limit is per path: wide structures are not affected.
-    let wide: Vec<Vec<Vec<i32>>> = vec![vec![vec![1]; 50]; 50];
     assert_eq!(
-        decode::<Vec<Vec<Vec<i32>>>>(&encode_messagepack(&wide).unwrap()),
-        wide
+        decode(&nested_arrays(5_000_000)),
+        Err(DecodeError::DepthLimit)
     );
+    // The limit is per path: wide structures are not affected.
+    let wide = Value::List(vec![Value::List(vec![Value::List(vec![1.into()]); 50]); 50]);
+    golden_round_trip(wide);
 }
 
 #[test]
-fn nesting_limit_covers_maps_enums_and_ignored_values() {
+fn nesting_limit_covers_maps() {
     // {"a": {"a": ... nil}}
     let mut maps = Vec::new();
     for _ in 0..200 {
-        maps.extend_from_slice(&[0x81, 0xa1, b'a']);
+        maps.extend_from_slice(&bytes("81 a1 61"));
     }
     maps.push(0xc0);
-    assert!(matches!(
-        decode_messagepack::<Value>(&maps),
-        Err(CodecError::MessagePackDecode(DecodeError::DepthLimit))
-    ));
-    // A deep value in a field the target type ignores.
-    #[derive(Debug, Deserialize)]
-    struct Small {
-        #[allow(dead_code)]
-        a: u8,
-    }
-    let mut bytes = vec![0x82, 0xa1, b'a', 0x01, 0xa1, b'b'];
-    bytes.extend(nested_arrays(1000));
-    assert!(decode_messagepack::<Small>(&bytes).is_err());
-    // {"Newtype": {"Newtype": ...}} for a recursive enum.
-    #[derive(Debug, Deserialize)]
-    enum Chain {
-        Next(#[allow(dead_code)] Box<Chain>),
-        End,
-    }
-    let mut chain = Vec::new();
-    for _ in 0..200 {
-        chain.extend_from_slice(&[0x81, 0xa4, b'N', b'e', b'x', b't']);
-    }
-    chain.extend_from_slice(&[0xa3, b'E', b'n', b'd']);
-    assert!(matches!(
-        decode_messagepack::<Chain>(&chain),
-        Err(CodecError::MessagePackDecode(DecodeError::DepthLimit))
-    ));
-    let chain_ok = &chain[chain.len() - 4 - 6 * 100..];
-    assert!(matches!(decode::<Chain>(chain_ok), Chain::Next(_)));
-    let _ = Chain::End;
+    assert_eq!(decode(&maps), Err(DecodeError::DepthLimit));
+    assert!(decode(&maps[maps.len() - 3 * 128 - 1..]).is_ok());
 }
