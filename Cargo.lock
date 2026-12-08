@@ -814,6 +814,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tanuki-client-core"
+version = "0.1.0"
+dependencies = [
+ "tanuki-protocol",
+ "thiserror",
+]
+
+[[package]]
 name = "tanuki-protocol"
 version = "0.1.0"
 dependencies = [

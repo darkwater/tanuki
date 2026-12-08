@@ -4,10 +4,11 @@
   Clippy, in `rust-toolchain.toml`. Chosen because it was the known-good pin of
   the previous incarnation; upgrade deliberately.
 - Extra target: `riscv32imac-unknown-none-elf` (ESP32-C6 class), used to check
-  that `tanuki-protocol` builds as `no_std` + `alloc`:
+  that `tanuki-protocol` and `tanuki-client-core` build as `no_std` + `alloc`:
 
   ```sh
   cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknown-none-elf
+  cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
   ```
 
   Chips without atomic instructions (e.g. ESP32-C3, `riscv32imc`) need the

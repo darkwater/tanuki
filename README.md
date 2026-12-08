@@ -19,10 +19,12 @@ the decisions so far.
 
 - `tanuki-protocol/` — wire messages, names, values and codecs
   (`no_std` + `alloc`; the MessagePack codec needs `std`)
+- `tanuki-client-core/` — sans-io client state machine: handshake, IDs,
+  answer matching and routing (`no_std` + `alloc`)
 - `tanuki/` — server: a synchronous core plus its owning task and the
   WebSocket layer
 
-The client library, the `#[tanuki::interface]` macro and the `tanuki.*`
+The async client library, the `#[tanuki::interface]` macro and the `tanuki.*`
 interface crate are designed but not built yet.
 
 ## Run
@@ -50,4 +52,5 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknown-none-elf
+cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
 ```

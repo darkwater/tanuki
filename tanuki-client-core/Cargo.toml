@@ -1,0 +1,12 @@
+[package]
+name = "tanuki-client-core"
+description = "Sans-io Tanuki client state machine"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+tanuki-protocol = { path = "../tanuki-protocol", default-features = false }
+thiserror = { version = "2.0.21", default-features = false }
+
+[lints]
+workspace = true
