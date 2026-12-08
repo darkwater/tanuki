@@ -260,6 +260,16 @@ convention.
   except that a unit struct is `nil` (as in `to_value`), not an empty array.
   Decoding limits nesting to 128 levels and checks collection lengths against
   the remaining input, since the server decodes untrusted frames.
+- Frames a client sends are limited to `MAX_FRAME` (provisional: 16 MiB),
+  defined in `tanuki-protocol`. The server configures its WebSocket with it
+  and closes with 1009 (message too big) when exceeded. The client core's
+  frame methods check it and return `TooLarge` without registering anything.
+  In the async layer a call gets a client-only `CallError::TooLarge`
+  (`#[serde(skip)]`), `provide_raw` / `watch_raw` return
+  `RequestError { Disconnected, TooLarge }`, and handle methods warn and drop.
+  Server-to-client frames aren't limited by the client (snapshots aggregate
+  many instances). Large content (files over the clipboard) would need
+  chunking or a side channel later.
 - Provisional ID syntax: `EntityId` and `InterfaceName` are `[a-z0-9_]+`
   segments joined by `.` (the dot is convention only for now); `MethodName` is
   one such segment; `ClientName` is any nonempty text (attribution only).
@@ -565,9 +575,9 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   impl Client {
       pub async fn call_raw(&self, key: InstanceKey, method: MethodName, args: Value,
                             timeout: Option<Duration>) -> Result<Value, CallError>;
-      pub async fn watch_raw(&self, query: Query) -> Result<RawWatch, Disconnected>;
+      pub async fn watch_raw(&self, query: Query) -> Result<RawWatch, RequestError>;
       pub async fn provide_raw(&self, key: InstanceKey, properties: Value,
-                               dispatch: Arc<dyn Dispatch>) -> Result<RawProvided, Disconnected>;
+                               dispatch: Arc<dyn Dispatch>) -> Result<RawProvided, RequestError>;
   }
   pub struct Provided<I> { raw: RawProvided, .. }   // set(I::Properties) = raw.set(to_value(..))
   ```
@@ -576,8 +586,8 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   decoding. A raw query can span interfaces, so `Instances<P, K = EntityId>`
   has a key parameter and `RawWatch` yields `Instances<Value, InstanceKey>`.
   Watching and providing can only fail by disconnecting (providing always
-  takes over; the client allocates subscription IDs), hence the unit error
-  `Disconnected`.
+  takes over; the client allocates subscription IDs) or by exceeding the
+  frame limit, hence `RequestError { Disconnected, TooLarge }`.
 - Properties or events that don't decode into the watcher's Rust type are
   logged and dropped: such an instance is treated as absent. The server is
   expected to check shapes eventually, which makes this rare.
