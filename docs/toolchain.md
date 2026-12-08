@@ -24,10 +24,11 @@
   specialize the other. Tracking issue:
   [rust-lang/rust#31844](https://github.com/rust-lang/rust/issues/31844).
   Verified on the pinned nightly, including the `riscv32imac` `no_std` build.
-- `return_type_notation` (so far only in `tanuki/tests/e2e.rs`; `tanuki-client`
-  uses it in the next phase): `I: Serve<M, dispatch(..): Send>` asks only the
-  `dispatch` future to be `Send`, so `Serve` itself needs no `Send`
-  and the `Methods` trait stays as written. Tracking issue:
+- `return_type_notation` (in `tanuki-client`, for the bounds of `provide` and
+  the `PropertiesSet` impls, and in tests that write the bound themselves):
+  `I: Serve<M, dispatch(..): Send>` asks only the `dispatch` future to be
+  `Send`, so `Serve` itself needs no `Send` and the `Methods` trait stays as
+  written. Callers of `provide` don't need the feature. Tracking issue:
   [rust-lang/rust#109417](https://github.com/rust-lang/rust/issues/109417).
   Verified on the pinned nightly.
 

@@ -160,6 +160,37 @@ fn a_too_large_request_is_rolled_back() {
 }
 
 #[test]
+fn provide_all_is_all_or_nothing() {
+    let mut core = welcomed();
+    let other = InstanceKey {
+        interface: "tanuki.light".parse().unwrap(),
+        ..lamp()
+    };
+    let error = core
+        .provide_all([
+            (lamp(), Value::Null, 1, "lamp"),
+            (other.clone(), huge(), 2, "light"),
+        ])
+        .err();
+    assert!(matches!(error, Some(FrameError::TooLarge { .. })));
+    let held = core.disconnected();
+    assert!(held.requests.is_empty());
+    assert!(held.provided.is_empty());
+
+    let mut core = welcomed();
+    let frames = core
+        .provide_all([
+            (lamp(), Value::Null, 1, "lamp"),
+            (other, Value::Null, 2, "light"),
+        ])
+        .unwrap();
+    assert_eq!(frames.len(), 2);
+    let held = core.disconnected();
+    assert_eq!(held.requests.len(), 2);
+    assert_eq!(held.provided.len(), 2);
+}
+
+#[test]
 fn rolling_back_a_subscribe_removes_its_subscription() {
     let mut core = welcomed();
     // a query can't be made huge, so check the rollback itself through the

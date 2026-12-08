@@ -1,0 +1,141 @@
+error[E0277]: `Rc<Cell<bool>>` cannot be sent between threads safely
+  --> tests/compile-fail/non_sync_provider.rs:28:26
+   |
+28 |         .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+   |          -------         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<Cell<bool>>` cannot be sent between threads safely
+   |          |
+   |          required by a bound introduced by this call
+   |
+   = help: within `Lamp`, the trait `Send` is not implemented for `Rc<Cell<bool>>`
+help: the following other types implement trait `PropertiesSet<M>`
+  --> $WORKSPACE/tanuki-client/src/provide.rs
+   |
+   | /         impl<M, $($p: Properties),+> PropertiesSet<M> for ($($p,)+)
+   | |         where
+   | |             M: Send + Sync + 'static,
+   | |             $($p::Interface: Serve<M, dispatch(..): Send>,)+
+   | |                                                          ^
+   | |                                                          |
+   | |                                                          `(P0, P1)`
+   | |                                                          `(P0, P1, P2)`
+   | |__________________________________________________________`(P0, P1, P2, P3)`
+   |                                                            `(P0,)`
+...
+   |   properties_set!(P0 0);
+   |   --------------------- in this macro invocation
+   |   properties_set!(P0 0, P1 1);
+   |   --------------------------- in this macro invocation
+   |   properties_set!(P0 0, P1 1, P2 2);
+   |   --------------------------------- in this macro invocation
+   |   properties_set!(P0 0, P1 1, P2 2, P3 3);
+   |   --------------------------------------- in this macro invocation
+note: required because it appears within the type `Lamp`
+  --> tests/compile-fail/non_sync_provider.rs:17:5
+   |
+16 | struct Lamp {
+17 |     on: Rc<Cell<bool>>,
+   |     ^^^^^^^^^^^^^^^^^^ required by this field
+   = note: required for `(lamp::Properties,)` to implement `PropertiesSet<Lamp>`
+note: required by a bound in `tanuki_client::provide::<impl Client>::provide`
+  --> $WORKSPACE/tanuki-client/src/provide.rs
+   |
+   | impl Client {
+...
+   |     pub async fn provide<M, P, F>(
+...
+   |         P: PropertiesSet<M>,
+   |            ^^^^^^^^^^^^^^^^ required by this bound in `tanuki_client::provide::<impl Client>::provide`
+   = note: this error originates in the macro `properties_set` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Rc<Cell<bool>>` cannot be sent between threads safely
+  --> tests/compile-fail/non_sync_provider.rs:27:13
+   |
+27 |       let _ = client
+   |  _____________^
+28 | |         .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+29 | |             on: Rc::new(Cell::new(false)),
+30 | |         })
+   | |__________^ `Rc<Cell<bool>>` cannot be sent between threads safely
+   |
+   = help: within `Lamp`, the trait `Send` is not implemented for `Rc<Cell<bool>>`
+help: the following other types implement trait `PropertiesSet<M>`
+  --> $WORKSPACE/tanuki-client/src/provide.rs
+   |
+   | /         impl<M, $($p: Properties),+> PropertiesSet<M> for ($($p,)+)
+   | |         where
+   | |             M: Send + Sync + 'static,
+   | |             $($p::Interface: Serve<M, dispatch(..): Send>,)+
+   | |                                                          ^
+   | |                                                          |
+   | |                                                          `(P0, P1)`
+   | |                                                          `(P0, P1, P2)`
+   | |__________________________________________________________`(P0, P1, P2, P3)`
+   |                                                            `(P0,)`
+...
+   |   properties_set!(P0 0);
+   |   --------------------- in this macro invocation
+   |   properties_set!(P0 0, P1 1);
+   |   --------------------------- in this macro invocation
+   |   properties_set!(P0 0, P1 1, P2 2);
+   |   --------------------------------- in this macro invocation
+   |   properties_set!(P0 0, P1 1, P2 2, P3 3);
+   |   --------------------------------------- in this macro invocation
+note: required because it appears within the type `Lamp`
+  --> tests/compile-fail/non_sync_provider.rs:17:5
+   |
+16 | struct Lamp {
+17 |     on: Rc<Cell<bool>>,
+   |     ^^^^^^^^^^^^^^^^^^ required by this field
+   = note: required for `(lamp::Properties,)` to implement `PropertiesSet<Lamp>`
+   = note: this error originates in the macro `properties_set` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Rc<Cell<bool>>` cannot be shared between threads safely
+  --> tests/compile-fail/non_sync_provider.rs:28:10
+   |
+28 |         .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+   |          ^^^^^^^ `Rc<Cell<bool>>` cannot be shared between threads safely
+   |
+   = help: within `Lamp`, the trait `Sync` is not implemented for `Rc<Cell<bool>>`
+note: required because it appears within the type `Lamp`
+  --> tests/compile-fail/non_sync_provider.rs:17:5
+   |
+16 | struct Lamp {
+17 |     on: Rc<Cell<bool>>,
+   |     ^^^^^^^^^^^^^^^^^^ required by this field
+note: required by a bound in `tanuki_client::provide::<impl Client>::provide`
+  --> $WORKSPACE/tanuki-client/src/provide.rs
+   |
+   | impl Client {
+...
+   |     pub async fn provide<M, P, F>(
+...
+   |         M: Send + Sync + 'static,
+   |                   ^^^^ required by this bound in `tanuki_client::provide::<impl Client>::provide`
+
+error: the type `impl Future<Output = Result<Arc<Lamp>, RequestError>>` is not well-formed
+  --> tests/compile-fail/non_sync_provider.rs:28:10
+   |
+28 |         .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+   |          ^^^^^^^
+
+error: the type `impl Future<Output = Result<Arc<Lamp>, RequestError>>` is not well-formed
+  --> tests/compile-fail/non_sync_provider.rs:27:13
+   |
+27 |       let _ = client
+   |  _____________^
+28 | |         .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+29 | |             on: Rc::new(Cell::new(false)),
+30 | |         })
+   | |__________^
+
+error: the type `Pin<&mut impl Future<Output = Result<Arc<Lamp>, RequestError>>>` is not well-formed
+  --> tests/compile-fail/non_sync_provider.rs:31:10
+   |
+31 |         .await;
+   |          ^^^^^
+
+error: the type `&mut impl Future<Output = Result<Arc<Lamp>, RequestError>>` is not well-formed
+  --> tests/compile-fail/non_sync_provider.rs:31:10
+   |
+31 |         .await;
+   |          ^^^^^

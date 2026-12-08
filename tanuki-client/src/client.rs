@@ -12,6 +12,7 @@ use tracing::{debug, error, warn};
 use crate::{
     CallError, Connection, Dispatch, ProvidedState, RawProvided, RequestError,
     error::SendError,
+    provided::Hold,
     routes::{AsyncRoutes, ProvidedRoute, Request},
 };
 
@@ -141,28 +142,100 @@ impl Client {
         properties: Value,
         dispatch: Arc<dyn Dispatch>,
     ) -> Result<RawProvided, RequestError> {
-        let (route, answer) = oneshot::channel();
-        let state = Arc::new(watch::channel(ProvidedState::Online).0);
-        let provided = ProvidedRoute {
-            dispatch,
-            state: state.clone(),
-        };
-        self.send(|core| core.provide(key.clone(), properties, Request::Done(route), provided))
-            .map_err(|error| match error {
-                SendError::Disconnected => RequestError::Disconnected,
-                SendError::Frame(error) => {
-                    warn!(%key, %error, "couldn't send a provide request");
-                    RequestError::TooLarge
+        let provided = RawProvided::new(self.clone(), key, Hold::default());
+        self.provide_prepared(
+            vec![(provided.clone(), properties, dispatch)],
+            &Hold::default(),
+        )
+        .await?;
+        Ok(provided)
+    }
+
+    /// Provides several instances at once: all frames are built before any is
+    /// sent (so the frame limit is checked for all first) and sent before
+    /// any answer is awaited. `hold` is released right behind the frames. If
+    /// one fails, the instances that succeeded are removed again.
+    pub(crate) async fn provide_prepared(
+        &self,
+        items: Vec<(RawProvided, Value, Arc<dyn Dispatch>)>,
+        hold: &Hold,
+    ) -> Result<(), RequestError> {
+        let mut answers = Vec::with_capacity(items.len());
+        let routes: Vec<_> = items
+            .iter()
+            .map(|(provided, properties, dispatch)| {
+                let (route, answer) = oneshot::channel();
+                answers.push(answer);
+                (
+                    provided.key().clone(),
+                    properties.clone(),
+                    Request::Done(route),
+                    ProvidedRoute {
+                        dispatch: dispatch.clone(),
+                        state: provided.state_sender().clone(),
+                    },
+                )
+            })
+            .collect();
+        let sent = {
+            let mut guard = self.inner.lock();
+            match guard.as_mut() {
+                None => Err(SendError::Disconnected),
+                Some(core) => {
+                    core.provide_all(routes)
+                        .map_err(SendError::Frame)
+                        .and_then(|frames| {
+                            for frame in frames {
+                                self.outgoing
+                                    .send(frame)
+                                    .map_err(|_| SendError::Disconnected)?;
+                            }
+                            hold.release(&self.outgoing);
+                            Ok(())
+                        })
                 }
-            })?;
-        match answer.await {
-            Ok(Ok(())) => Ok(RawProvided::new(self.clone(), key, state)),
-            Ok(Err(rejected)) => {
-                error!(%key, error = %rejected, "the server rejected a provide request, which should always take over");
-                Err(RequestError::Rejected(rejected))
             }
-            Err(_) => Err(RequestError::Disconnected),
+        };
+        if let Err(error) = sent {
+            hold.discard();
+            let (state, error) = match error {
+                SendError::Disconnected => {
+                    (ProvidedState::Disconnected, RequestError::Disconnected)
+                }
+                SendError::Frame(error) => {
+                    warn!(%error, "couldn't send a provide request");
+                    (ProvidedState::Removed, RequestError::TooLarge)
+                }
+            };
+            for (provided, ..) in &items {
+                provided.state_sender().send_replace(state.clone());
+            }
+            return Err(error);
         }
+        let mut failure = None;
+        let mut succeeded = Vec::new();
+        for ((provided, ..), answer) in items.iter().zip(answers) {
+            let key = provided.key();
+            match answer.await {
+                Ok(Ok(())) => succeeded.push(provided),
+                Ok(Err(rejected)) => {
+                    error!(%key, error = %rejected, "the server rejected a provide request, which should always take over");
+                    provided.state_sender().send_replace(ProvidedState::Removed);
+                    failure.get_or_insert(RequestError::Rejected(rejected));
+                }
+                Err(_) => {
+                    failure.get_or_insert(RequestError::Disconnected);
+                }
+            }
+        }
+        let Some(failure) = failure else {
+            return Ok(());
+        };
+        for provided in succeeded {
+            warn!(key = %provided.key(), "removing an instance provided before another one failed");
+            provided.remove();
+        }
+        Err(failure)
     }
 
     /// Returns once the connection has ended, or at once if it already has.

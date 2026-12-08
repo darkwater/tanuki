@@ -540,7 +540,13 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   start, so a call arriving right after `Done` always finds it. Handle
   methods called inside the closure queue behind the `Provide`. If providing
   fails (disconnect, or the frame limit, checked before anything is sent),
-  the implementation is dropped. The handles thus exist briefly before the
+  the implementation is dropped (handle methods the closure called queue in
+  a per-call hold and are released right behind the `Provide` frames, under
+  the core's lock; if providing fails they are discarded). All `Provide`
+  frames are built before any is sent and sent before any `Done` is awaited;
+  if one fails, the interfaces that succeeded are removed again (logged). The
+  same interface twice in one call is `RequestError::DuplicateInterface`,
+  checked before the closure runs. The handles thus exist briefly before the
   server confirms; the alternative, filling an empty slot after `Done` and
   making early calls wait for it, was rejected as more machinery.
 - One `provide` call can provide several interfaces on one entity, served by
@@ -676,6 +682,11 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
     }
     ```
 
+    In the implementation `Update<D: Decode>` is generic over the decoding
+    marker, which is an `Interface` for the typed watch (`Update<I>`,
+    `Watch<I>`, `States<I>`) or `Raw` (`RawUpdate`, `RawWatch`), and the
+    entity field is called `key` in both.
+
     `old` is `None` when an instance appears. `Changed` also fires when
     only the provider changes (e.g. going offline).
   - `.states()` on it: a stream of full states, latest only, for anything
@@ -743,7 +754,8 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   has a key parameter and `RawWatch` yields `Instances<Value, InstanceKey>`.
   Watching and providing can only fail by disconnecting (providing always
   takes over; the client allocates subscription IDs) or by exceeding the
-  frame limit, hence `RequestError { Disconnected, TooLarge, Rejected(OpError) }`;
+  frame limit, hence `RequestError { Disconnected, TooLarge, DuplicateInterface(InterfaceName),
+  Rejected(OpError) }` (the duplicate only for the typed `provide`);
   `Rejected` covers an error answer the server isn't expected to give and is
   logged as an error.
 - Properties or events that don't decode into the watcher's Rust type are

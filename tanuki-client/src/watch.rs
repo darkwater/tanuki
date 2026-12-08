@@ -1,9 +1,13 @@
 //! Watches: a stream of changes (and, derived from it, of states) over one
-//! subscription. Shared by the untyped layer and, later, the typed one,
-//! which only adds a [`Decode`] implementation.
+//! subscription. One implementation serves both layers: a watch is generic
+//! over a [`Decode`] marker, which is [`Raw`] for the untyped layer and the
+//! interface marker itself (`on_off::Interface`) for the typed one, so
+//! `Watch<on_off::Interface>` and `Update<on_off::Interface>` read as in the
+//! spec.
 
 use std::{
     fmt,
+    marker::PhantomData,
     pin::Pin,
     sync::{
         Arc, Mutex, PoisonError,
@@ -15,7 +19,8 @@ use std::{
 use futures_util::Stream;
 use imbl::OrdMap;
 use tanuki_protocol::{
-    Change, EntityId, Instance, InstanceEntry, InstanceKey, Query, SubscriptionId, Value,
+    Change, Data, EntityId, Instance, InstanceEntry, InstanceKey, Interface, InterfaceName, Query,
+    Selector, SubscriptionId, Value,
 };
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, warn};
@@ -32,40 +37,70 @@ pub const WATCH_CAPACITY: usize = 1024;
 mod sealed {
     pub trait Sealed {}
     impl Sealed for super::Raw {}
+    impl<I: super::Interface> Sealed for I {}
 }
 
-/// How a watch turns protocol values into its own types. Sealed: the
-/// implementations are the untyped [`Raw`] and the typed layer's.
-pub trait Decode: sealed::Sealed + Send + 'static {
+/// How a watch turns protocol values into its own types; stateless, so the
+/// implementors are markers. Sealed: they are the untyped [`Raw`] and every
+/// [`Interface`] (typed: keyed by entity, properties and events decoded
+/// through `Data`).
+pub trait Decode: sealed::Sealed + 'static {
     type Key: Ord + Clone + Send + Sync + 'static;
     type Properties: Send + Sync + 'static;
     type Event: Send + 'static;
 
-    fn key(&self, key: &InstanceKey) -> Self::Key;
+    fn key(key: &InstanceKey) -> Self::Key;
     /// `None`: the properties are undecodable; the instance counts as absent.
-    fn properties(&self, key: &InstanceKey, value: Value) -> Option<Self::Properties>;
+    fn properties(key: &InstanceKey, value: Value) -> Option<Self::Properties>;
     /// `None`: the event is undecodable and dropped.
-    fn event(&self, key: &InstanceKey, value: Value) -> Option<Self::Event>;
+    fn event(key: &InstanceKey, value: Value) -> Option<Self::Event>;
 }
 
 /// The untyped decoding: keys and values as they are on the wire.
-pub struct Raw;
+pub enum Raw {}
 
 impl Decode for Raw {
     type Key = InstanceKey;
     type Properties = Value;
     type Event = Value;
 
-    fn key(&self, key: &InstanceKey) -> InstanceKey {
+    fn key(key: &InstanceKey) -> InstanceKey {
         key.clone()
     }
 
-    fn properties(&self, _key: &InstanceKey, value: Value) -> Option<Value> {
+    fn properties(_key: &InstanceKey, value: Value) -> Option<Value> {
         Some(value)
     }
 
-    fn event(&self, _key: &InstanceKey, value: Value) -> Option<Value> {
+    fn event(_key: &InstanceKey, value: Value) -> Option<Value> {
         Some(value)
+    }
+}
+
+/// The typed decoding. A value that doesn't decode is logged and dropped.
+impl<I: Interface> Decode for I {
+    type Key = EntityId;
+    type Properties = I::Properties;
+    type Event = I::Event;
+
+    fn key(key: &InstanceKey) -> EntityId {
+        key.entity.clone()
+    }
+
+    fn properties(key: &InstanceKey, value: Value) -> Option<I::Properties> {
+        I::Properties::from_value(value)
+            .inspect_err(
+                |error| warn!(%key, %error, "properties don't decode as the watched interface's"),
+            )
+            .ok()
+    }
+
+    fn event(key: &InstanceKey, value: Value) -> Option<I::Event> {
+        I::Event::from_value(value)
+            .inspect_err(
+                |error| warn!(%key, %error, "an event doesn't decode as the watched interface's"),
+            )
+            .ok()
     }
 }
 
@@ -134,28 +169,34 @@ impl<P: fmt::Debug, K: fmt::Debug + Ord> fmt::Debug for Instances<P, K> {
     }
 }
 
-/// One step of a watch.
-pub enum Update<K, P, E> {
+/// One step of a watch: `Update<on_off::Interface>` (keyed by entity) or
+/// [`RawUpdate`] (keyed by instance).
+pub enum Update<D: Decode> {
     /// The matching instances when the watch started.
-    Snapshot(Instances<P, K>),
+    Snapshot(Instances<D::Properties, D::Key>),
     /// Added, changed, (re)provided, or gone online or offline. `old` is
     /// `None` if the instance wasn't there (or wasn't decodable).
     Changed {
-        key: K,
-        old: Option<Arc<Instance<P>>>,
-        new: Arc<Instance<P>>,
+        key: D::Key,
+        old: Option<Arc<Instance<D::Properties>>>,
+        new: Arc<Instance<D::Properties>>,
     },
     Removed {
-        key: K,
-        old: Arc<Instance<P>>,
+        key: D::Key,
+        old: Arc<Instance<D::Properties>>,
     },
     Event {
-        key: K,
-        event: E,
+        key: D::Key,
+        event: D::Event,
     },
 }
 
-impl<K: fmt::Debug + Ord, P: fmt::Debug, E: fmt::Debug> fmt::Debug for Update<K, P, E> {
+impl<D: Decode> fmt::Debug for Update<D>
+where
+    D::Key: fmt::Debug,
+    D::Properties: fmt::Debug,
+    D::Event: fmt::Debug,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Snapshot(instances) => f.debug_tuple("Snapshot").field(instances).finish(),
@@ -190,7 +231,7 @@ pub enum WatchEnded {
 }
 
 pub type RawWatch = Watch<Raw>;
-pub type RawUpdate = Update<InstanceKey, Value, Value>;
+pub type RawUpdate = Update<Raw>;
 
 /// What the connection queues for a watch.
 pub(crate) enum Incoming {
@@ -244,31 +285,25 @@ impl Subscription {
 /// The current set plus the decoder: applies protocol messages. Pure, so it
 /// is tested without a network.
 pub(crate) struct Fold<D: Decode> {
-    decoder: D,
+    decoder: PhantomData<fn() -> D>,
     instances: Instances<D::Properties, D::Key>,
 }
 
-type FoldUpdate<D> = Update<<D as Decode>::Key, <D as Decode>::Properties, <D as Decode>::Event>;
-
 impl<D: Decode> Fold<D> {
-    pub(crate) fn new(decoder: D) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            decoder,
+            decoder: PhantomData,
             instances: Instances::new(),
         }
     }
 
-    fn decode(
-        &self,
-        key: &InstanceKey,
-        instance: Instance,
-    ) -> Option<Arc<Instance<D::Properties>>> {
+    fn decode(key: &InstanceKey, instance: Instance) -> Option<Arc<Instance<D::Properties>>> {
         let Instance {
             properties,
             updated_at,
             provider,
         } = instance;
-        let properties = self.decoder.properties(key, properties)?;
+        let properties = D::properties(key, properties)?;
         Some(Arc::new(Instance {
             properties,
             updated_at,
@@ -276,14 +311,14 @@ impl<D: Decode> Fold<D> {
         }))
     }
 
-    pub(crate) fn apply(&mut self, message: Incoming) -> Option<FoldUpdate<D>> {
+    pub(crate) fn apply(&mut self, message: Incoming) -> Option<Update<D>> {
         match message {
             Incoming::Snapshot(entries) => {
                 let mut instances = Instances::new();
                 for InstanceEntry { key, instance } in entries {
-                    match self.decode(&key, instance) {
+                    match Self::decode(&key, instance) {
                         Some(instance) => {
-                            instances.insert(self.decoder.key(&key), instance);
+                            instances.insert(D::key(&key), instance);
                         }
                         None => warn!(%key, "ignoring an instance with undecodable properties"),
                     }
@@ -292,8 +327,8 @@ impl<D: Decode> Fold<D> {
                 Some(Update::Snapshot(self.instances.clone()))
             }
             Incoming::Change(Change::Instance { key, instance }) => {
-                let decoded = self.decode(&key, instance);
-                let local = self.decoder.key(&key);
+                let decoded = Self::decode(&key, instance);
+                let local = D::key(&key);
                 match decoded {
                     Some(new) => {
                         let old = self.instances.insert(local.clone(), new.clone());
@@ -312,15 +347,15 @@ impl<D: Decode> Fold<D> {
                 }
             }
             Incoming::Change(Change::Removed { key }) => {
-                let local = self.decoder.key(&key);
+                let local = D::key(&key);
                 self.instances
                     .remove(&local)
                     .map(|old| Update::Removed { key: local, old })
             }
             Incoming::Change(Change::Event { key, event }) => {
-                if let Some(event) = self.decoder.event(&key, event) {
+                if let Some(event) = D::event(&key, event) {
                     Some(Update::Event {
-                        key: self.decoder.key(&key),
+                        key: D::key(&key),
                         event,
                     })
                 } else {
@@ -375,7 +410,7 @@ impl<D: Decode> Watch<D> {
 }
 
 impl<D: Decode> Stream for Watch<D> {
-    type Item = Result<FoldUpdate<D>, WatchEnded>;
+    type Item = Result<Update<D>, WatchEnded>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
@@ -483,14 +518,29 @@ impl Client {
     /// Watches the instances matching `query`, untyped. The first item is
     /// the snapshot.
     pub async fn watch_raw(&self, query: Query) -> Result<RawWatch, RequestError> {
-        self.watch_with(query, Raw).await
+        self.watch_with(query).await
     }
 
-    pub(crate) async fn watch_with<D: Decode>(
+    /// Watches interface `I` on the entities `entity` selects. The first
+    /// item is the snapshot. Instances whose properties don't decode as
+    /// `I::Properties` count as absent (and are logged).
+    ///
+    /// ```ignore
+    /// let mut motion = client.watch::<motion::Interface>(Selector::Equals(hallway)).await?;
+    /// let mut lamps = client.watch::<on_off::Interface>(Selector::Any).await?.states();
+    /// ```
+    pub async fn watch<I: Interface>(
         &self,
-        query: Query,
-        decoder: D,
-    ) -> Result<Watch<D>, RequestError> {
+        entity: Selector<EntityId>,
+    ) -> Result<Watch<I>, RequestError> {
+        self.watch_with(Query {
+            entity,
+            interface: Selector::Equals(InterfaceName::from_static(I::NAME)),
+        })
+        .await
+    }
+
+    async fn watch_with<D: Decode>(&self, query: Query) -> Result<Watch<D>, RequestError> {
         let (sender, receiver) = mpsc::channel(WATCH_CAPACITY);
         let lagged = Arc::new(AtomicBool::new(false));
         let subscription = Subscription::new(sender, lagged.clone());
@@ -519,7 +569,7 @@ impl Client {
             id,
             lagged,
             receiver,
-            fold: Fold::new(decoder),
+            fold: Fold::new(),
             subscribed: true,
             ended: false,
         };

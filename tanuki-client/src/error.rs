@@ -1,5 +1,5 @@
 use tanuki_client_core::{FrameError, ProtocolError};
-use tanuki_protocol::{CodecError, DataError, OpError, RemoteError};
+use tanuki_protocol::{CodecError, DataError, InterfaceName, OpError, RemoteError};
 
 /// Why a [`Connection`](crate::Connection) ended. The cause comes out
 /// exactly once, here; the [`Client`](crate::Client) stores none.
@@ -31,13 +31,17 @@ pub enum CallError {
     Remote(RemoteError),
 }
 
-/// Why a registry request (`provide_raw`) failed.
+/// Why a registry request (`provide`, `watch`) failed.
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
     #[error("the connection to the server was lost")]
     Disconnected,
     #[error("the request exceeds the frame size limit")]
     TooLarge,
+    /// One `provide` call named an interface twice; nothing was sent and the
+    /// implementation wasn't built.
+    #[error("the interface {0} is provided twice in one call")]
+    DuplicateInterface(InterfaceName),
     /// Not expected: providing always takes over from the current provider.
     #[error("the server rejected the request: {0}")]
     Rejected(OpError),

@@ -7,7 +7,7 @@ use tanuki_protocol::{Change, EntityId, InstanceEntry, InstanceKey, Provider, Ti
 use super::{Decode, Fold, Incoming, Instance, Update, sealed};
 
 /// Accepts non-negative ints only; keys by entity.
-struct Picky;
+enum Picky {}
 
 impl sealed::Sealed for Picky {}
 
@@ -16,19 +16,19 @@ impl Decode for Picky {
     type Properties = i64;
     type Event = i64;
 
-    fn key(&self, key: &InstanceKey) -> EntityId {
+    fn key(key: &InstanceKey) -> EntityId {
         key.entity.clone()
     }
 
-    fn properties(&self, _key: &InstanceKey, value: Value) -> Option<i64> {
+    fn properties(_key: &InstanceKey, value: Value) -> Option<i64> {
         match value {
             Value::Int(n) if n >= 0 => Some(n),
             _ => None,
         }
     }
 
-    fn event(&self, key: &InstanceKey, value: Value) -> Option<i64> {
-        self.properties(key, value)
+    fn event(key: &InstanceKey, value: Value) -> Option<i64> {
+        Self::properties(key, value)
     }
 }
 
@@ -81,7 +81,7 @@ fn event(name: &str, value: Value) -> Incoming {
 
 type Changed = (EntityId, Option<Arc<Instance<i64>>>, Arc<Instance<i64>>);
 
-fn expect_changed(update: Option<Update<EntityId, i64, i64>>) -> Changed {
+fn expect_changed(update: Option<Update<Picky>>) -> Changed {
     match update {
         Some(Update::Changed { key, old, new }) => (key, old, new),
         other => panic!("expected Changed, got {other:?}"),
@@ -90,7 +90,7 @@ fn expect_changed(update: Option<Update<EntityId, i64, i64>>) -> Changed {
 
 #[test]
 fn snapshot_yields_all_decodable_entries() {
-    let mut fold = Fold::new(Picky);
+    let mut fold = Fold::<Picky>::new();
     let update = fold.apply(Incoming::Snapshot(vec![
         entry("a", 1),
         entry("b", 2),
@@ -110,7 +110,7 @@ fn snapshot_yields_all_decodable_entries() {
 
 #[test]
 fn appear_change_and_remove_carry_the_right_old() {
-    let mut fold = Fold::new(Picky);
+    let mut fold = Fold::<Picky>::new();
     fold.apply(Incoming::Snapshot(vec![]));
 
     let (k, old, new) = expect_changed(fold.apply(instance_change("a", Value::Int(1))));
@@ -131,14 +131,14 @@ fn appear_change_and_remove_carry_the_right_old() {
 
 #[test]
 fn removing_an_unknown_key_yields_nothing() {
-    let mut fold = Fold::new(Picky);
+    let mut fold = Fold::<Picky>::new();
     fold.apply(Incoming::Snapshot(vec![]));
     assert!(fold.apply(removed("ghost")).is_none());
 }
 
 #[test]
 fn events_pass_through_and_undecodable_ones_are_dropped() {
-    let mut fold = Fold::new(Picky);
+    let mut fold = Fold::<Picky>::new();
     fold.apply(Incoming::Snapshot(vec![entry("a", 1)]));
     let Some(Update::Event { key, event: value }) = fold.apply(event("a", Value::Int(5))) else {
         panic!("expected an Event");
@@ -149,7 +149,7 @@ fn events_pass_through_and_undecodable_ones_are_dropped() {
 
 #[test]
 fn undecodable_properties_make_the_instance_absent() {
-    let mut fold = Fold::new(Picky);
+    let mut fold = Fold::<Picky>::new();
     fold.apply(Incoming::Snapshot(vec![entry("a", 1)]));
 
     let Some(Update::Removed { key, old }) = fold.apply(instance_change("a", Value::from("bad")))
@@ -171,7 +171,7 @@ fn undecodable_properties_make_the_instance_absent() {
 
 #[test]
 fn unchanged_instances_are_shared_between_updates() {
-    let mut fold = Fold::new(Picky);
+    let mut fold = Fold::<Picky>::new();
     fold.apply(Incoming::Snapshot(vec![entry("a", 1), entry("b", 2)]));
     let before = fold.instances.clone();
 

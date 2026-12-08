@@ -4,11 +4,13 @@
 //! [`Client`] plus the [`Connection`] future that drives it. Only the
 //! `tokio` feature (on by default: [`connect`], [`connect_spawned`], the
 //! WebSocket transport) needs a Tokio runtime.
+#![feature(return_type_notation)]
 
 mod callable;
 mod client;
 mod connection;
 mod error;
+mod provide;
 mod provided;
 mod routes;
 mod watch;
@@ -19,6 +21,7 @@ pub use callable::{__private_client, Callable};
 pub use client::Client;
 pub use connection::Connection;
 pub use error::{CallError, ConnectionError, RequestError};
+pub use provide::{PropertiesSet, Provided};
 pub use provided::{ProvidedState, RawProvided};
 pub use routes::Dispatch;
 pub use watch::{

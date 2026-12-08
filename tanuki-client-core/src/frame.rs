@@ -86,6 +86,33 @@ impl<R: Routes> ClientCore<R> {
         self.frame(&message)
     }
 
+    /// Several provides at once, all or nothing: if any frame can't be sent,
+    /// the earlier ones are forgotten too (their routes dropped) and no
+    /// frame is returned. Frames come back in the order of `items`.
+    pub fn provide_all(
+        &mut self,
+        items: impl IntoIterator<Item = (InstanceKey, Value, R::Request, R::Provided)>,
+    ) -> Result<Vec<Vec<u8>>, FrameError> {
+        let mut frames = Vec::new();
+        let mut requests = Vec::new();
+        for (key, properties, route, provided) in items {
+            let message = self.messages.provide(key, properties, route, provided);
+            match self.frame(&message) {
+                Ok(frame) => {
+                    frames.push(frame);
+                    requests.extend(request_of(&message));
+                }
+                Err(error) => {
+                    for request in requests {
+                        self.messages.rollback(request);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(frames)
+    }
+
     pub fn update(
         &mut self,
         key: InstanceKey,

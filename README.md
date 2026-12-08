@@ -23,7 +23,7 @@ the decisions so far.
   answer matching and routing, plus the frame codec and size limit
   (`no_std` + `alloc`)
 - `tanuki-client/` — async client: `Client` and the `Connection` future over any
-  byte-frame transport, raw calls, providing and watches (`watch_raw`, with
+  byte-frame transport, typed and raw calls, providing and watches (`watch`/`watch_raw`, with
   `.states()`), and (feature `tokio`) the WebSocket `connect`
 - `tanuki-macros/` — proc macros: `#[derive(Data)]` and `#[interface]`
 - `tanuki/` — the facade applications depend on: re-exports the protocol, the
@@ -32,8 +32,9 @@ the decisions so far.
   WebSocket layer
 
 Interfaces are declared with `#[tanuki::interface]` (traits, descriptions,
-`Serve` and proxies are generated). The rest of the typed client layer (typed
-provide and watches) and the `tanuki.*` interface crate are designed but not
+`Serve` and proxies are generated) and used through the typed client layer:
+`client.provide(..)` with `Provided<I>` handles, `client.proxy::<I>(..)` and
+`client.watch::<I>(..)`. The `tanuki.*` interface crate is designed but not
 built yet.
 
 ## Run

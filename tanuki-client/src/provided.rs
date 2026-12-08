@@ -1,4 +1,7 @@
-use std::{future::pending, sync::Arc};
+use std::{
+    future::pending,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use tanuki_client_core::{ClientCore, FrameError};
 use tanuki_protocol::{ClientName, InstanceKey, Value};
@@ -24,6 +27,44 @@ pub enum ProvidedState {
     Disconnected,
 }
 
+/// Frames queued by handle methods while a typed `provide` still runs its
+/// closure: the closure runs before the `Provide` frames are sent, and what
+/// the handles queue meanwhile must go out behind them. Shared by the
+/// handles of one `provide` call; `None` inside means released (the normal
+/// state of a handle).
+#[derive(Clone, Default)]
+pub(crate) struct Hold(Arc<Mutex<Option<Vec<Vec<u8>>>>>);
+
+impl Hold {
+    pub(crate) fn holding() -> Self {
+        Self(Arc::new(Mutex::new(Some(Vec::new()))))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Vec<Vec<u8>>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hands the held frames to the connection. Call it under the core's
+    /// lock, right after queueing the `Provide` frames, so nothing slips in
+    /// between.
+    pub(crate) fn release(&self, outgoing: &tokio::sync::mpsc::UnboundedSender<Vec<u8>>) {
+        for frame in self.lock().take().unwrap_or_default() {
+            if outgoing.send(frame).is_err() {
+                warn!("dropping a held message: the connection has ended");
+            }
+        }
+    }
+
+    /// The `provide` failed: nothing was sent, so the held frames mean
+    /// nothing either.
+    pub(crate) fn discard(&self) {
+        let dropped = self.lock().take().map_or(0, |frames| frames.len());
+        if dropped > 0 {
+            warn!(dropped, "dropping messages queued while providing failed");
+        }
+    }
+}
+
 /// A provided instance. Clones share the state. The methods are synchronous:
 /// they queue the message and return; an error answer from the server is
 /// logged. When the state doesn't allow an operation, a warning is logged and
@@ -33,15 +74,22 @@ pub struct RawProvided {
     client: Client,
     key: InstanceKey,
     state: Arc<watch::Sender<ProvidedState>>,
+    hold: Hold,
 }
 
 impl RawProvided {
-    pub(crate) fn new(
-        client: Client,
-        key: InstanceKey,
-        state: Arc<watch::Sender<ProvidedState>>,
-    ) -> Self {
-        Self { client, key, state }
+    /// An `Online` handle, before the server has confirmed the `Provide`.
+    pub(crate) fn new(client: Client, key: InstanceKey, hold: Hold) -> Self {
+        Self {
+            client,
+            key,
+            state: Arc::new(watch::channel(ProvidedState::Online).0),
+            hold,
+        }
+    }
+
+    pub(crate) fn state_sender(&self) -> &Arc<watch::Sender<ProvidedState>> {
+        &self.state
     }
 
     #[must_use]
@@ -152,7 +200,17 @@ impl RawProvided {
         };
         match build(core, key.clone(), route) {
             Ok(frame) => {
-                if self.client.outgoing.send(frame).is_err() {
+                // The hold is only taken under the core's lock, held here.
+                let mut held = self.hold.lock();
+                let sent = match held.as_mut() {
+                    Some(held) => {
+                        held.push(frame);
+                        true
+                    }
+                    None => self.client.outgoing.send(frame).is_ok(),
+                };
+                drop(held);
+                if !sent {
                     warn!(%key, operation, "dropping the message: the connection has ended");
                     return;
                 }
