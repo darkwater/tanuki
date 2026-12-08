@@ -13,6 +13,7 @@ tokio = ["tokio/net", "tokio/rt", "dep:tokio-tungstenite"]
 imbl = "7"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 tanuki-client-core = { path = "../tanuki-client-core" }
+tanuki-macros = { path = "../tanuki-macros" }
 tanuki-protocol = { path = "../tanuki-protocol" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["sync"] }

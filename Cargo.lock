@@ -895,8 +895,6 @@ dependencies = [
  "futures-util",
  "tanuki-client",
  "tanuki-interfaces",
- "tanuki-macros",
- "tanuki-protocol",
  "tanukid",
  "tokio",
  "trybuild",
@@ -909,6 +907,7 @@ dependencies = [
  "futures-util",
  "imbl",
  "tanuki-client-core",
+ "tanuki-macros",
  "tanuki-protocol",
  "tanukid",
  "thiserror",
@@ -930,7 +929,7 @@ dependencies = [
 name = "tanuki-interfaces"
 version = "0.1.0"
 dependencies = [
- "tanuki",
+ "tanuki-client",
 ]
 
 [[package]]

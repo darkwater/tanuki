@@ -602,7 +602,7 @@ async fn http_push(address: SocketAddr, entity: &EntityId, body: &str) {
 
 #[tokio::test]
 async fn a_battery_pushed_over_http_is_seen_by_a_typed_watch() {
-    use tanuki_interfaces::battery;
+    use tanuki::interfaces::battery;
 
     let server = Server::start();
     let id = entity("phone");

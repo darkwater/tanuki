@@ -537,12 +537,19 @@ a protocol decision.
 ```
 tanuki-protocol/    IDs, Value, Data, InstanceKey, Query/Selector, messages, errors, codec
 tanukid/            server library (core/: registry, calls, subscriptions; runtime; ws) + thin binary
-tanuki/             client facade: re-exports tanuki-protocol, tanuki-client and the macros
+tanuki/             client facade: re-exports tanuki-client (which carries the protocol and macros) and tanuki-interfaces
 tanuki-client-core/ sans-io client state machine (no_std + alloc)
-tanuki-client/      async layer, Tokio WebSocket transport, provide/serve, proxies, watch
+tanuki-client/      async layer, Tokio WebSocket transport, provide/serve, proxies, watch; re-exports protocol and macros
 tanuki-macros/      #[derive(Data)] and #[tanuki::interface], re-exported by tanuki
-tanuki-interfaces/  the tanuki.* interfaces (battery so far), built on the facade (open: re-exporting them from it)
+tanuki-interfaces/  the tanuki.* interfaces (battery so far), as tanuki::interfaces
 ```
+
+Generated code names everything through one crate called `tanuki` (protocol,
+client and macro items alike). Users get that from the facade. Crates the
+facade depends on can't use the facade (a cycle), so tanuki-client re-exports
+the protocol and the macros at its root and such a crate writes
+`extern crate tanuki_client as tanuki;` (tanuki-interfaces does). Client code
+refers to everything as `tanuki::..`, including `tanuki::interfaces::battery`.
 
 ## Client library
 

@@ -24,19 +24,21 @@ the decisions so far.
   (`no_std` + `alloc`)
 - `tanuki-client/` — async client: `Client` and the `Connection` future over any
   byte-frame transport, typed and raw calls, providing and watches (`watch`/`watch_raw`, with
-  `.states()`), and (feature `tokio`) the WebSocket `connect`
+  `.states()`), and (feature `tokio`) the WebSocket `connect`; also re-exports
+  the protocol and macros, so crates below the facade can generate interfaces
 - `tanuki-macros/` — proc macros: `#[derive(Data)]` and `#[interface]`
-- `tanuki/` — the facade applications depend on: re-exports the protocol, the
-  client and the macros (generated code refers to it as `::tanuki`)
+- `tanuki/` — the facade applications depend on: the client, the protocol,
+  the macros and the standard interfaces, all as `tanuki::..` (generated code
+  refers to it as `::tanuki`)
 - `tanuki-interfaces/` — the `tanuki.*` standard interfaces (so far
-  `tanuki.battery`), built on the facade
+  `tanuki.battery`), reached as `tanuki::interfaces`
 - `tanukid/` — server daemon: a synchronous core plus its owning task, the
   WebSocket layer and the HTTP push endpoint
 
 Interfaces are declared with `#[tanuki::interface]` (traits, descriptions,
 `Serve` and proxies are generated) and used through the typed client layer:
 `client.provide(..)` with `Provided<I>` handles, `client.proxy::<I>(..)` and
-`client.watch::<I>(..)`. The `tanuki.*` interfaces live in `tanuki-interfaces`.
+`client.watch::<I>(..)`. The `tanuki.*` interfaces are `tanuki::interfaces::*`.
 
 ## Run
 

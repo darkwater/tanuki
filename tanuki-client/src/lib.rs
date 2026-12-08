@@ -4,6 +4,12 @@
 //! [`Client`] plus the [`Connection`] future that drives it. Only the
 //! `tokio` feature (on by default: [`connect`], [`connect_spawned`], the
 //! WebSocket transport) needs a Tokio runtime.
+//!
+//! It also re-exports the protocol ([`tanuki_protocol`]) and the macros at its
+//! root, because the code `#[interface]` generates names everything through
+//! one crate called `tanuki`: the facade normally, and this crate in crates
+//! the facade itself depends on (`tanuki-interfaces` writes
+//! `extern crate tanuki_client as tanuki;`).
 #![feature(return_type_notation)]
 
 mod callable;
@@ -24,6 +30,8 @@ pub use error::{CallError, ConnectionError, RequestError};
 pub use provide::{Handles, Provided};
 pub use provided::{ProvidedState, RawProvided};
 pub use routes::Dispatch;
+pub use tanuki_macros::interface;
+pub use tanuki_protocol::*;
 pub use watch::{
     Decode, Instances, Raw, RawUpdate, RawWatch, States, Update, WATCH_CAPACITY, Watch, WatchEnded,
 };
