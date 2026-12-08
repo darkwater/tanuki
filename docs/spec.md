@@ -336,7 +336,8 @@ a protocol decision.
 ```
 tanuki-protocol/    IDs, Value, InstanceKey, Query/Selector, messages, CallError, codecs
 tanuki/             server library (core/: registry, calls, subscriptions; runtime; ws) + thin binary
-tanuki-client/      connection, provide/serve, proxies, watch
+tanuki-client-core/ sans-io client state machine (no_std + alloc)
+tanuki-client/      async layer, Tokio WebSocket transport, provide/serve, proxies, watch
 tanuki-macros/      #[tanuki::interface], re-exported by tanuki-client
 tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, ...)
 ```
@@ -385,7 +386,45 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
 
   `provide` keeps an `Arc` of the implementation to serve incoming calls and
   returns another to the caller, who is free to use the handles in it for
-  other things. The sans-io core's API is a separate design piece.
+  other things.
+- The sans-io core (`tanuki-client-core`, `no_std` + `alloc`) owns the
+  routing. The caller hands in a route value with each request and gets it
+  back with the answer; the route types are chosen by the layer above, so
+  there is one table instead of two that must stay in sync:
+
+  ```rust
+  pub trait Routes {
+      type Request;        // async layer: oneshot::Sender<Answer>; embedded: its own enum
+      type Subscription;   // async layer: mpsc::Sender<Update>
+      type Provided;       // async layer: (Arc<dyn Dispatch>, RevokeSignal)
+  }
+
+  impl<R: Routes> ClientCore<R> {
+      pub fn new(client: ClientName) -> (Self, Handshake);
+      pub fn call(&mut self, key, method, args, timeout, route: R::Request) -> ClientMessage;
+      pub fn provide(&mut self, key, properties, route: R::Request, provided: R::Provided) -> ClientMessage;
+      pub fn subscribe(&mut self, query, route: R::Request, subscription: R::Subscription) -> ClientMessage;
+      // update / emit / set_offline / remove / unsubscribe likewise
+      pub fn ret(&mut self, call: CallId, result: Result<Value, CallError>) -> ClientMessage;
+      pub fn receive(&mut self, message: ServerMessage) -> Result<Event<'_, R>, ProtocolError>;
+  }
+
+  pub enum Event<'a, R: Routes> {
+      Done     { route: R::Request, result: Result<(), OpError> },
+      Reply    { route: R::Request, result: Result<Value, CallError> },
+      Invoke   { provided: &'a R::Provided, call: CallId, method: MethodName, args: Value },
+      Revoked  { provided: R::Provided, by: ClientName },
+      Snapshot { subscription: &'a R::Subscription, instances: Vec<InstanceEntry> },
+      Change   { subscription: &'a R::Subscription, change: Change },
+  }
+  ```
+
+  A provided instance enters the table when its `Done` succeeds and leaves it
+  on a successful `remove` or on `Revoked`. A subscription enters when
+  `Subscribe` is sent and leaves on an error `Done` or on the `Done` that
+  answers `Unsubscribe`, so changes the server sent just before handling the
+  unsubscribe still find their route. On disconnect the core hands back the
+  pending request routes so they can be failed with `Disconnected`.
 - No automatic reconnect in the first version: when the connection drops,
   pending requests fail with `CallError::Disconnected`, handles return errors
   and the client reports that it closed. Reconnecting (re-providing with the last
