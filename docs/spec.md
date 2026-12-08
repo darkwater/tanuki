@@ -214,12 +214,23 @@ convention.
 
 **Decided** (shape; names may still change).
 
-- WebSocket; text frames carry JSON, binary frames MessagePack.
+- WebSocket with MessagePack in binary frames; MessagePack is the canonical
+  data model. A text frame is a protocol violation. JSON is not a main wire
+  format (see the JSON convenience layer below).
 - Every client request carries a client-chosen `RequestId` and gets exactly
   one answer: `Done` for registry operations, `Reply` for calls.
 - Subscription IDs are chosen by the client; a duplicate is an error.
-- Values are dynamic: `Null | Bool | Int(i64) | Float(f64) | String | Bytes |
-  List | Map<String, Value>`.
+- Values are dynamic: `Null | Bool | Int(i64) | Float(FiniteF64) | String |
+  Bytes | List | Map<String, Value>`, a subset of MessagePack's model that
+  JSON can also express (except bytes). Non-finite floats are rejected on
+  arrival, so everything stored can be re-encoded faithfully. The subset can
+  be widened (`u64`, non-string keys, ...) when something needs it.
+- The `Value` of a Rust type is exactly what `rmp_serde` would encode: not
+  human-readable (so `Ipv4Addr` is `[192, 168, 1, 1]`), and `Bytes` only where
+  serde asks for bytes (`serialize_bytes`, e.g. `bytes::Bytes` or
+  `serde_bytes`); a `Vec<u8>` is a list. Producer and consumer share the Rust
+  type, so both know. Serializing typed values straight into messages,
+  skipping `Value`, is therefore a pure optimisation for later.
 - Provisional encoding details (chosen during implementation):
   - Message enums are externally tagged: `{"provide": {"request": 1, ...}}`.
     Internal tagging (`{"type": "provide", ...}`) makes Serde buffer the
@@ -227,14 +238,20 @@ convention.
     hand-written decoders there.
   - The first message is a separate `Handshake::Hello { client }`; later
     messages are `ClientMessage`s, so a second hello is simply not a valid
-    message. The hello frame's type (text/binary) picks the codec for
-    everything the server sends; client frames may use either.
+    message.
   - `Subscribe` and `Unsubscribe` also carry a `RequestId` and are answered
     with `Done` (for `Subscribe`, after its `Snapshot`).
-  - JSON carries bytes as `{"$bytes": "<base64>"}`; MessagePack uses native
-    binary and encodes structs as maps with field names.
+  - MessagePack encodes structs as maps with field names and bytes as native
+    binary.
   - Call timeouts are given as `timeout_ms`.
   - Results are serde's `{"Ok": ...}` / `{"Err": ...}`.
+- **Deferred:** a partially supported JSON convenience layer over plain HTTP
+  for the stateless half of the protocol (e.g. `GET /instances?..` for a
+  snapshot, `POST /call`), with bytes as `{"$bytes": "<base64>"}` and an error
+  for anything else JSON can't express. Providing and subscribing need a
+  session and stay on the WebSocket. Also deferred: a `tanuki` CLI that
+  prints traffic as JSON, and a `no_std` MessagePack codec over `rmp` for
+  embedded clients (`rmp-serde` needs std).
 - Provisional ID syntax: `EntityId` and `InterfaceName` are `[a-z0-9_]+`
   segments joined by `.` (the dot is convention only for now); `MethodName` is
   one such segment; `ClientName` is any nonempty text (attribution only).
@@ -350,12 +367,28 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
       .await?;
   ```
 - Calls to a provider are handled concurrently.
-- Starting a client starts the task that owns its connection. `provide` keeps
-  an `Arc` of the implementation to serve incoming calls and returns another to
-  the caller, who is free to use the handles in it for other things.
+- The client is layered, each layer built on the one below:
+  1. a sans-io core: a synchronous state machine without sockets, tasks or
+     timers (handshake state, ID allocation, matching answers to requests,
+     protocol violations), driven by your own I/O, e.g. on embedded;
+  2. `Client::new(name, transport) -> (Client, Connection)`: the async layer
+     over any message transport, independent of the runtime; `Connection` is
+     a future you poll or spawn, and its output is why the connection ended;
+  3. behind a `tokio` feature: `connect(url, name)` with a WebSocket
+     transport, and a variant that spawns the connection itself.
+
+  ```rust
+  let (client, connection) = tanuki_client::connect(url, name).await?;
+  tokio::spawn(connection);   // Future<Output = Result<(), ConnectionError>>
+  let client = tanuki_client::connect_spawned(url, name).await?;
+  ```
+
+  `provide` keeps an `Arc` of the implementation to serve incoming calls and
+  returns another to the caller, who is free to use the handles in it for
+  other things. The sans-io core's API is a separate design piece.
 - No automatic reconnect in the first version: when the connection drops,
-  pending requests fail with `CallError::Connection`, handles return errors and
-  the client reports that it closed. Reconnecting (re-providing with the last
+  pending requests fail with `CallError::Disconnected`, handles return errors
+  and the client reports that it closed. Reconnecting (re-providing with the last
   sent properties, re-subscribing) can be added later; routing state lives in
   the shared client state, not in the connection task, to keep that possible.
 - Calling goes through a generated proxy: a typed address that holds no
@@ -426,9 +459,14 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
       UnknownMethod,
       InvalidArguments(String),
       #[serde(skip)]
-      Connection(ConnectionError),
+      Disconnected,
   }
   ```
+- `Disconnected` carries no cause: `CallError` lives in the `no_std` wire
+  crate and must stay `Clone`/`Eq` and independent of the transport. The
+  cause comes out exactly once, from whatever drives the connection: your own
+  loop with the sans-io core, the `Connection` future's output, or
+  `client.closed().await -> Arc<ConnectionError>` for the spawned variant.
 
 ## Entity metadata
 
