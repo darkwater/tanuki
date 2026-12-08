@@ -20,7 +20,7 @@ type Core = ClientCore<TestRoutes>;
 
 fn lamp() -> InstanceKey {
     InstanceKey {
-        entity: "living_room.ceiling_lamp".parse().unwrap(),
+        entity: "living-room.ceiling-lamp".parse().unwrap(),
         interface: "tanuki.on_off".parse().unwrap(),
     }
 }

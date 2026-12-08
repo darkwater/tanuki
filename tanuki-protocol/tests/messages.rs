@@ -4,7 +4,7 @@ use tanuki_protocol::*;
 
 fn key() -> InstanceKey {
     InstanceKey {
-        entity: "living_room.ceiling_lamp".parse().unwrap(),
+        entity: "living-room.ceiling-lamp".parse().unwrap(),
         interface: "tanuki.on_off".parse().unwrap(),
     }
 }
@@ -15,7 +15,7 @@ fn map<const N: usize>(entries: [(&str, Value); N]) -> Value {
 
 fn key_value() -> Value {
     map([
-        ("entity", "living_room.ceiling_lamp".into()),
+        ("entity", "living-room.ceiling-lamp".into()),
         ("interface", "tanuki.on_off".into()),
     ])
 }

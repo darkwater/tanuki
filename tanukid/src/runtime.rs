@@ -293,7 +293,7 @@ mod tests {
 
     fn lamp() -> InstanceKey {
         InstanceKey {
-            entity: "living_room.lamp".parse().unwrap(),
+            entity: "living-room.lamp".parse().unwrap(),
             interface: "tanuki.on_off".parse().unwrap(),
         }
     }

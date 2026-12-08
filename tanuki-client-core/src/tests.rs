@@ -27,7 +27,7 @@ fn key(entity: &str, interface: &str) -> InstanceKey {
 }
 
 fn lamp() -> InstanceKey {
-    key("living_room.ceiling_lamp", "tanuki.on_off")
+    key("living-room.ceiling-lamp", "tanuki.on_off")
 }
 
 fn name(n: &str) -> ClientName {

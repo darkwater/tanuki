@@ -389,8 +389,8 @@ fn maps_use_string_like_keys() {
 #[test]
 fn names_validate_when_decoding() {
     round_trip(
-        "living_room.lamp".parse::<EntityId>().unwrap(),
-        "living_room.lamp".into(),
+        "living-room.lamp".parse::<EntityId>().unwrap(),
+        "living-room.lamp".into(),
     );
     let err = EntityId::from_value("Bad".into()).unwrap_err();
     assert!(err.to_string().contains("invalid character"), "{err}");

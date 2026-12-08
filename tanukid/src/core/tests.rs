@@ -24,7 +24,7 @@ fn key(entity: &str, interface: &str) -> InstanceKey {
 }
 
 fn lamp() -> InstanceKey {
-    key("living_room.ceiling_lamp", "tanuki.on_off")
+    key("living-room.ceiling-lamp", "tanuki.on_off")
 }
 
 fn client(name: &str) -> ClientName {
@@ -920,7 +920,7 @@ fn overlapping_subscriptions_each_receive_a_change() {
             2,
             2,
             Query {
-                entity: Selector::Equals("living_room.ceiling_lamp".parse().unwrap()),
+                entity: Selector::Equals("living-room.ceiling-lamp".parse().unwrap()),
                 interface: Selector::Any,
             },
         ),

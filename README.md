@@ -7,7 +7,7 @@
 
 Tanuki is a personal automation broker in the style of D-Bus/varlink.
 Clients provide **interfaces** (such as `tanuki.on_off`) on **entities** (such
-as `living_room.ceiling_lamp`); other clients subscribe to their properties
+as `living-room.ceiling-lamp`); other clients subscribe to their properties
 and events and call their methods. It's for smart home devices as well as
 computers and phones (continuity features like a shared clipboard).
 

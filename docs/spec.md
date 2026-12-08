@@ -15,7 +15,7 @@ are not decisions yet.
 **Decided.**
 
 - An entity is identified by a user-supplied entity ID, e.g.
-  `living_room.ceiling_lamp`. It usually represents a physical device (a lamp,
+  `living-room.ceiling-lamp`. It usually represents a physical device (a lamp,
   a remote, a desktop computer, a phone), but needn't.
 - Nobody owns an entity. Clients own *interface instances* on entities, and
   several clients can provide different interfaces on the same entity.
@@ -469,9 +469,12 @@ convention.
   Server-to-client frames aren't limited by the client (snapshots aggregate
   many instances). Large content (files over the clipboard) would need
   chunking or a side channel later.
-- Provisional ID syntax: `EntityId` and `InterfaceName` are `[a-z0-9_]+`
-  segments joined by `.` (the dot is convention only for now); `MethodName` is
-  one such segment; `ClientName` is any nonempty text (attribution only).
+- Provisional ID syntax: `EntityId` is `[a-z0-9-]+` segments joined by `.`
+  (`living-room.ceiling-lamp`; the user prefers dashes, and one spelling per
+  name avoids `living_room` next to `living-room`). `InterfaceName` is
+  `[a-z0-9_]+` segments joined by `.` (`tanuki.on_off`), `MethodName` one such
+  segment (it is a Rust identifier). The dot is convention only for now.
+  `ClientName` is any nonempty text (attribution only).
 
 ```rust
 enum Handshake { Hello { client: ClientName } }   // first message only
