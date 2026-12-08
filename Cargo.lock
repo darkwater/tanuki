@@ -815,6 +815,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tanuki-client"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "tanuki",
+ "tanuki-client-core",
+ "tanuki-protocol",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "tanuki-client-core"
 version = "0.1.0"
 dependencies = [

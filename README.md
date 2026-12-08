@@ -22,10 +22,13 @@ the decisions so far.
 - `tanuki-client-core/` — sans-io client state machine: handshake, IDs,
   answer matching and routing, plus the frame codec and size limit
   (`no_std` + `alloc`)
+- `tanuki-client/` — async client: `Client` and the `Connection` future over any
+  byte-frame transport, raw calls and providing, and (feature `tokio`) the
+  WebSocket `connect`
 - `tanuki/` — server: a synchronous core plus its owning task and the
   WebSocket layer
 
-The async client library, the `#[tanuki::interface]` macro and the `tanuki.*`
+Watches in the async client, the `#[tanuki::interface]` macro and the `tanuki.*`
 interface crate are designed but not built yet.
 
 ## Run

@@ -1,0 +1,29 @@
+[package]
+name = "tanuki-client"
+description = "Async Tanuki client"
+edition.workspace = true
+version.workspace = true
+
+[features]
+default = ["tokio"]
+# `connect` / `connect_spawned` and the WebSocket transport.
+tokio = ["tokio/net", "tokio/rt", "dep:tokio-tungstenite"]
+
+[dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+tanuki-client-core = { path = "../tanuki-client-core" }
+tanuki-protocol = { path = "../tanuki-protocol" }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["sync"] }
+# Plain `ws://`: no TLS features for now.
+tokio-tungstenite = { version = "0.30.0", optional = true, default-features = false, features = ["connect"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tanuki = { path = "../tanuki" }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+tokio-tungstenite = "0.30.0"
+tracing-subscriber = "0.3.23"
+
+[lints]
+workspace = true

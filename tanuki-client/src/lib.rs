@@ -1,0 +1,22 @@
+//! Async Tanuki client over the sans-io `tanuki-client-core`.
+//!
+//! [`Client::new`] takes any byte-frame transport and returns the shared
+//! [`Client`] plus the [`Connection`] future that drives it. Only the
+//! `tokio` feature (on by default: [`connect`], [`connect_spawned`], the
+//! WebSocket transport) needs a Tokio runtime.
+
+mod client;
+mod connection;
+mod error;
+mod provided;
+mod routes;
+#[cfg(feature = "tokio")]
+mod ws;
+
+pub use client::Client;
+pub use connection::Connection;
+pub use error::{ConnectionError, RequestError};
+pub use provided::{ProvidedState, RawProvided};
+pub use routes::Dispatch;
+#[cfg(feature = "tokio")]
+pub use ws::{ConnectError, WebSocketError, WebSocketTransport, connect, connect_spawned};
