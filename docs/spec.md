@@ -348,8 +348,30 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
 
 - Providing gives a cloneable handle per interface instance (`Provided<I>`)
   with `set(props)` (sends the entire properties struct), `emit(event)`,
-  `set_offline()`, `remove()` and `revoked()`. Field-level helpers such as
-  `update(|p| ..)` or generated setters are not part of the first version.
+  `set_offline()`, `set_online(props)`, `remove()` and `revoked()`.
+  Field-level helpers such as `update(|p| ..)` or generated setters are not
+  part of the first version.
+- Handle methods are synchronous: they queue the message and return without
+  waiting for the server's `Done`; an error `Done` is logged. This works from
+  sync callbacks of hardware libraries. The client's outgoing channel is
+  therefore unbounded; a stalled socket ends through the ping timeout.
+  **Possible later improvement:** coalesce queued properties per instance,
+  since only the latest whole struct matters.
+- Handle methods return `()`. All clones of a handle share a local record of
+  whether this client is still the provider (`Online | Offline | Revoked { by }
+  | Removed | Disconnected`), updated by the client's own connection task
+  (`Revoked`, disconnect) and by the handle's own methods. When the instance
+  isn't online, a method logs a warning and drops the message, without a
+  round trip. Loops that should stop watch `revoked()` / `client.closed()`.
+  The record is best knowledge: the server stays the authority and answers a
+  racing update with `NotProvider`, which is logged.
+  **Idea (user), held off as long as possible:** method implementations
+  returning something like `tanuki::Result<T, !>`, so infallible methods can
+  still propagate tanuki errors such as a gone handle with `?`.
+- `set_offline()` keeps the instance and its properties; `set_online(props)`
+  brings it back by sending `Provide` for the same instance, keeping the
+  implementation's dispatch route (a `tanuki-client-core` provide variant
+  that keeps the table entry). While offline, `set` warns and drops.
 - The implementation needs its handle, which only exists once providing
   succeeded. `provide` therefore takes a closure that receives the handle and
   builds the implementation.
