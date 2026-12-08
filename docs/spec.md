@@ -250,8 +250,10 @@ convention.
   snapshot, `POST /call`), with bytes as `{"$bytes": "<base64>"}` and an error
   for anything else JSON can't express. Providing and subscribing need a
   session and stay on the WebSocket. Also deferred: a `tanuki` CLI that
-  prints traffic as JSON, and a `no_std` MessagePack codec over `rmp` for
-  embedded clients (`rmp-serde` needs std).
+  prints traffic as JSON.
+- The MessagePack codec works without std, because the sans-io client core
+  (also used on embedded) encodes and decodes frames. Server and clients use
+  the same codec. It's self-contained and can be swapped later.
 - Provisional ID syntax: `EntityId` and `InterfaceName` are `[a-z0-9_]+`
   segments joined by `.` (the dot is convention only for now); `MethodName` is
   one such segment; `ClientName` is any nonempty text (attribution only).
@@ -408,10 +410,14 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   client.closed().await;      // () — any clone can learn *that* it ended
   ```
 
-- A transport is futures' `Stream<Item = Result<ServerMessage, E>> +
-  Sink<ClientMessage, Error = E>`: the WebSocket transport is
-  `tokio-tungstenite` with MessagePack mapped over it, a test transport is a
-  pair of channels, and `Stream::next` is cancel-safe inside the
+- The sans-io core owns the codec: it takes in and hands out frames
+  (`Vec<u8>`), with `receive(&frame)` failing with `Decode` or `Protocol`.
+  Its message-level API stays public underneath (also used by its tests).
+  The hello stays its own type; the core encodes it.
+- A transport therefore only moves byte frames: futures'
+  `Stream<Item = Result<Vec<u8>, E>> + Sink<Vec<u8>, Error = E>`. The
+  WebSocket transport maps binary frames to `Vec<u8>` (a text frame from the
+  server is a transport error), and `Stream::next` is cancel-safe inside the
   connection's `select!`.
 - `ConnectionError<E>` is generic over the transport error, but only
   `Connection<T>`'s output carries it. `Client` stores no cause, so no type
@@ -531,6 +537,15 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   connection never waits on a consumer: a watch whose channel is full ends
   with a `Lagged` error and is unsubscribed; everything else continues.
   Dropping a watch unsubscribes it.
+- Watch items (changes and states alike) are `Result<_, WatchEnded>` with
+  `WatchEnded { Lagged, Disconnected }`; the error is the last item, then the
+  stream ends, so an automation can't silently stop reacting:
+
+  ```rust
+  while let Some(update) = motion.next().await {
+      match update? { Update::Changed { old, new, .. } => .., _ => {} }
+  }
+  ```
 - **Idea for later:** a type-level distinction between one entity and many.
   The argument's type picks a shape (`&EntityId` → one, `Selector` → many)
   that fixes the key and state types (`Option<Arc<Instance<P>>>` vs
