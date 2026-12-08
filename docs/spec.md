@@ -130,7 +130,57 @@ convention.
   third-party serde representation is a liability in a cross-language
   contract): a small set gets built-in impls with defined encodings, others
   need a newtype with a manual impl. This replaces the serde-based
-  `to_value`/`from_value` (`payload/`); protocol messages keep serde.
+  `to_value`/`from_value` (`payload/`). The protocol messages derive `Data`
+  too, so tanuki-protocol drops serde: one serialization model, and the
+  codec only maps `Value` to bytes and back.
+- `describe()` returns a `Type`, written out inline (`name` is for display
+  only). Recursive types are unsupported: `describe()` would not terminate.
+  A table of named definitions can replace this if it's ever needed.
+
+  ```rust
+  pub enum Type {
+      Unit, Bool, Int, Float, String, Bytes,
+      Option(Box<Type>), List(Box<Type>), Map(Box<Type>),   // Map: string keys
+      Struct { name: String, fields: Vec<Field> },
+      Enum { name: String, variants: Vec<Variant> },
+      Value,                                                // anything
+  }
+  pub struct Field { pub name: String, pub ty: Type }
+  pub struct Variant { pub name: String, pub payload: Payload }
+  pub enum Payload { Unit, Newtype(Type), Struct(Vec<Field>) }
+  ```
+
+  `Int` carries no range; ranges and similar annotations can go in extra
+  metadata later. An `InterfaceDescription` holds the interface name, the
+  properties type, the event type (`None` for `!`) and per method its name,
+  parameters, return type and error type.
+- Derive mapping. Variant names are converted to kebab-case by one fixed
+  rule (`LongPress` → `"long-press"`, `HTTPError` → `"http-error"`), since
+  they are mostly events; field, parameter and method names are Rust
+  snake_case identifiers and stay as written.
+
+  | Rust | `Value` |
+  |---|---|
+  | `struct S { a: T }` | `{"a": ..}` |
+  | `struct Percent(u8)` (newtype) | the inner value |
+  | `struct Unit;`, `()` | `Null` |
+  | `enum E { Pressed }` | `"pressed"` |
+  | `enum E { Level(u8) }` | `{"level": 5}` |
+  | `enum E { LongPress { millis: u32 } }` | `{"long-press": {"millis": 800}}` |
+  | tuple structs with 2+ fields, tuple variants, generics | compile error for now |
+
+  `Result<T, E>` follows the same enum rule: `{"ok": ..}` / `{"err": ..}`.
+- Decoding is lenient in exactly two ways: unknown fields are ignored and a
+  missing `Option` field is `None`. Any other missing field is an error,
+  including `()`. An interface can thus gain an optional field without
+  breaking old clients. Encoding always writes every field (`None` as `Null`).
+- Built-in impls: `bool`, `i8`..`i64`, `u8`..`u32`, `f32`, `f64`, `String`,
+  `Vec<T>` (`Vec<u8>` as bytes), `Option`, `Box`, `Arc`, `BTreeMap` (and
+  `HashMap` with std) with string-like keys, `Value`, our name and ID types
+  (strings, validated by `from_value`); `bytes::Bytes` behind a feature.
+  `u64`, `usize` and `i128` don't implement `Data` (they don't fit `i64` or
+  depend on the platform). `DataError` carries a path to the failing part
+  (`.color.r: expected int, found string`).
 - The macros are proc macros for now. **Idea for later:** declarative derive
   and attribute macros (`macro Data { derive() (..) { .. } }`) once
   rust-analyzer supports them and macros 2.0 kinks such as exporting idents
@@ -194,8 +244,8 @@ convention.
   a method without parameters sends an empty map. The return value travels
   as itself.
 - The server doesn't know domain errors: a method returning `Result<T, E>`
-  serializes that whole result as its opaque return value (serde's
-  `{"Ok": ..}` / `{"Err": ..}`), which becomes the inner `Result` for the
+  serializes that whole result as its opaque return value (`{"ok": ..}` /
+  `{"err": ..}`), which becomes the inner `Result` for the
   caller.
 - A pending call belongs to the provider's session, not to the instance:
   marking the instance offline or removing it doesn't fail the call; the
@@ -246,20 +296,20 @@ convention.
 - Every client request carries a client-chosen `RequestId` and gets exactly
   one answer: `Done` for registry operations, `Reply` for calls.
 - Subscription IDs are chosen by the client; a duplicate is an error.
-- Values are dynamic: `Null | Bool | Int(i64) | Float(FiniteF64) | String |
-  Bytes | List | Map<String, Value>`, a subset of MessagePack's model that
-  JSON can also express (except bytes). Non-finite floats are rejected on
-  arrival, so everything stored can be re-encoded faithfully. The subset can
-  be widened (`u64`, non-string keys, ...) when something needs it.
+- Values are dynamic: `Null | Bool | Int(i64) | Float(f64) | String |
+  Bytes | List | Map<String, Value>`, a subset of MessagePack's model. Floats
+  may be NaN or infinite, as MessagePack allows; the JSON layer translates
+  them (to `null`). The subset can be widened (`u64`, non-string keys, ...)
+  when something needs it. **Open:** timestamps and durations as
+  MessagePack extension types (`Timestamp` as ext −1; `updated_at` too).
 - The `Value` of an interface payload type is what its `Data` impl says
   (see Interfaces); `Vec<u8>` is `Bytes` by type. Serializing typed values
   straight into messages, skipping `Value`, is a pure optimisation for later
   (e.g. an `encode` method on `Data`).
 - Provisional encoding details (chosen during implementation):
-  - Message enums are externally tagged: `{"provide": {"request": 1, ...}}`.
-    Internal tagging (`{"type": "provide", ...}`) makes Serde buffer the
-    message, which broke MessagePack bytes in `mqtt-like` and needed
-    hand-written decoders there.
+  - Message enums are externally tagged like every `Data` enum:
+    `{"set-offline": {"request": 1, ...}}`. (Internal tagging made Serde
+    buffer the message, which broke MessagePack bytes in `mqtt-like`.)
   - The first message is a separate `Handshake::Hello { client }`; later
     messages are `ClientMessage`s, so a second hello is simply not a valid
     message.
@@ -268,7 +318,7 @@ convention.
   - MessagePack encodes structs as maps with field names and bytes as native
     binary.
   - Call timeouts are given as `timeout_ms`.
-  - Results are serde's `{"Ok": ...}` / `{"Err": ...}`.
+  - Results are `{"ok": ...}` / `{"err": ...}`, like any `Data` enum.
 - **Deferred:** a partially supported JSON convenience layer over plain HTTP
   for the stateless half of the protocol (e.g. `GET /instances?..` for a
   snapshot, `POST /call`), with bytes as `{"$bytes": "<base64>"}` and an error
@@ -278,12 +328,13 @@ convention.
 - The MessagePack codec works without std, because the sans-io client core
   (also used on embedded) encodes and decodes frames. Server and clients use
   the same codec. It's self-contained and can be swapped later. It is our own
-  serde codec on the `rmp` marker primitives (no `no_std` serde MessagePack
-  crate met the requirements: nesting limit, trailing-byte detection,
-  complete serde support), byte-identical to `rmp_serde::to_vec_named`
-  except that a unit struct is `nil` (as in `to_value`), not an empty array.
-  Decoding limits nesting to 128 levels and checks collection lengths against
-  the remaining input, since the server decodes untrusted frames.
+  codec on the `rmp` marker primitives (no `no_std` MessagePack crate met
+  the requirements: nesting limit, trailing-byte detection), mapping
+  `Value` to bytes and back: `encode(&Value) -> Vec<u8>` and
+  `decode(&[u8]) -> Result<Value, DecodeError>`. Messages go through
+  `Data` (`encode(&message.to_value())`). Decoding limits nesting to 128
+  levels and checks collection lengths against the remaining input, since
+  the server decodes untrusted frames.
 - Frames a client sends are limited to `MAX_FRAME` (provisional: 16 MiB),
   defined in `tanuki-protocol`. The server configures its WebSocket with it
   and closes with 1009 (message too big) when exceeded. The client core's
