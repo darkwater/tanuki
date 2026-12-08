@@ -64,25 +64,68 @@ convention.
   }
   ```
 
-  The macro re-emits the module and adds:
+  The traits are split so interface definitions and serving work without the
+  async client (embedded):
 
   ```rust
-  pub enum Interface {}                      // NAME, Properties, Event
+  // tanuki-protocol (no_std)
+  pub trait Interface: 'static {
+      const NAME: &'static str;                      // checked by the macro at compile time
+      type Properties: Properties<Interface = Self>;
+      type Event: Data + Clone + Debug + PartialEq + Send + Sync;
+      fn describe() -> InterfaceDescription;
+  }
+  pub trait Properties: Data + Clone + Debug + PartialEq + Send + Sync + 'static {
+      type Interface: Interface<Properties = Self>;
+  }
+  // provider side; on the marker because of the orphan rule. No Send, no boxing.
+  pub trait Serve<M>: Interface {
+      fn dispatch(provider: &M, method: &MethodName, args: Value)
+          -> impl Future<Output = Result<Value, ProviderError>>;
+  }
+
+  // tanuki-client
+  pub trait Callable: Interface {
+      type Proxy;
+      fn proxy(client: Client, key: InstanceKey) -> Self::Proxy;   // client.proxy::<I>(&id)
+  }
+  ```
+
+  The macro re-emits the module with `#[derive(tanuki::Data, Clone, Debug,
+  PartialEq)]` added to every struct and enum in it (more derives can be
+  added by hand; generic code over `I: Interface` can rely on these), leaves
+  the `Methods` trait exactly as written, passes other items (`use`, `impl`,
+  functions, constants) through unchanged, and adds:
+
+  ```rust
+  pub enum Interface {}                       // impl Interface, Callable, Serve<M: Methods>
   impl tanuki::Properties for Properties { type Interface = Interface; }
-  pub trait Methods: Send + Sync + 'static { // async fn rewritten so futures are Send;
-      fn set(&self, on: bool) -> impl Future<Output = ()> + Send;  // impls still write async fn
-  }
-  // provider side; on the marker because of the orphan rule
-  impl<M: Methods> tanuki::Serve<M> for Interface {
-      fn dispatch<'a>(provider: &'a M, method: &MethodName, args: Value)
-          -> BoxFuture<'a, Result<Value, ProviderError>>;  // UnknownMethod, InvalidArguments
-  }
-  pub struct Proxy { .. }                    // caller side
+  pub struct Proxy { client: Client, key: InstanceKey, timeout: Option<Duration> }
   impl Proxy {
       pub async fn set(&self, on: bool) -> Result<(), CallError>;
       pub fn with_timeout(self, timeout: Duration) -> Self;
   }
   ```
+
+  The async client requires `Send` only where it spawns, with return type
+  notation: `provide` asks for `I: Serve<M, dispatch(..): Send>` and
+  `M: Send + Sync + 'static`. A provider whose futures aren't `Send` (e.g.
+  `Rc`/`RefCell` state on a single-threaded embedded executor) can still be
+  served by its own loop over the sans-io core, calling `I::dispatch`.
+  Rewriting the trait's `async fn`s to `-> impl Future + Send` was the
+  earlier plan; RTN needs no rewrite and keeps the trait as written.
+- Methods take `&self` and named parameters (no patterns, generics or
+  non-async methods; those are compile errors). Parameter names are the keys
+  of the argument map, which the provider decodes like a struct, so the
+  lenient decoding rule applies: a new trailing `Option` parameter doesn't
+  break old callers. Return types aren't special-cased: a method returns any
+  `R: Data` (a domain error is just `Result<T, E>`), and the proxy returns
+  `Result<R, CallError>`; a reply that doesn't decode is
+  `CallError::InvalidReply`.
+- A missing `Event` enum means `type Event = !` (`!` implements `Data`). A
+  missing or empty `Methods` trait is generated as `pub trait Methods {}`
+  with a blanket impl for every type, so a properties-only interface needs
+  no empty impl.
 - **Requirement:** interface definitions must not trip up rust-analyzer.
   Goto definition on a method (proxy call or provider), a properties field or
   an event variant must land on the user-written definition. Generated items
@@ -151,9 +194,17 @@ convention.
   ```
 
   `Int` carries no range; ranges and similar annotations can go in extra
-  metadata later. An `InterfaceDescription` holds the interface name, the
-  properties type, the event type (`None` for `!`) and per method its name,
-  parameters, return type and error type.
+  metadata later. Interface descriptions derive `Data` themselves (as does
+  `Type`), so they can travel later:
+
+  ```rust
+  pub struct InterfaceDescription { pub name: InterfaceName, pub properties: Type,
+                                    pub event: Option<Type>,     // None for `!`
+                                    pub methods: Vec<MethodDescription> }
+  pub struct MethodDescription { pub name: MethodName, pub params: Vec<Field>, pub returns: Type }
+  ```
+
+  A domain error shows up in `returns` as the `Result` enum.
 - Derive mapping. Variant names are converted to kebab-case by one fixed
   rule (`LongPress` → `"long-press"`, `HTTPError` → `"http-error"`), since
   they are mostly events; field, parameter and method names are Rust
