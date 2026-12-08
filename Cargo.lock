@@ -826,6 +826,7 @@ name = "tanuki-protocol"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "rmp",
  "rmp-serde",
  "serde",
  "thiserror",

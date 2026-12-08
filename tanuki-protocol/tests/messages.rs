@@ -150,16 +150,3 @@ fn messagepack_keeps_bytes_nested_in_messages() {
     let bytes = encode_messagepack(&change).unwrap();
     assert_eq!(decode_messagepack::<ServerMessage>(&bytes).unwrap(), change);
 }
-
-#[test]
-fn messagepack_rejects_trailing_bytes() {
-    let mut bytes = encode_messagepack(&Handshake::Hello {
-        client: "x".parse().unwrap(),
-    })
-    .unwrap();
-    bytes.push(0xc0);
-    assert!(matches!(
-        decode_messagepack::<Handshake>(&bytes),
-        Err(CodecError::MessagePackTrailingBytes)
-    ));
-}

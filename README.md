@@ -18,7 +18,7 @@ the decisions so far.
 ## Layout
 
 - `tanuki-protocol/` — wire messages, names, values and codecs
-  (`no_std` + `alloc`; the MessagePack codec needs `std`)
+  (`no_std` + `alloc`, including the MessagePack codec)
 - `tanuki-client-core/` — sans-io client state machine: handshake, IDs,
   answer matching and routing (`no_std` + `alloc`)
 - `tanuki/` — server: a synchronous core plus its owning task and the

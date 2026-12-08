@@ -253,7 +253,13 @@ convention.
   prints traffic as JSON.
 - The MessagePack codec works without std, because the sans-io client core
   (also used on embedded) encodes and decodes frames. Server and clients use
-  the same codec. It's self-contained and can be swapped later.
+  the same codec. It's self-contained and can be swapped later. It is our own
+  serde codec on the `rmp` marker primitives (no `no_std` serde MessagePack
+  crate met the requirements: nesting limit, trailing-byte detection,
+  complete serde support), byte-identical to `rmp_serde::to_vec_named`
+  except that a unit struct is `nil` (as in `to_value`), not an empty array.
+  Decoding limits nesting to 128 levels and checks collection lengths against
+  the remaining input, since the server decodes untrusted frames.
 - Provisional ID syntax: `EntityId` and `InterfaceName` are `[a-z0-9_]+`
   segments joined by `.` (the dot is convention only for now); `MethodName` is
   one such segment; `ClientName` is any nonempty text (attribution only).
