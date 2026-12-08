@@ -72,6 +72,12 @@ curl -X PUT http://127.0.0.1:5167/entities/phone/tanuki.battery \
   -d '{"level": 80}'
 ```
 
+## Deploy
+
+`contrib/systemd/tanukid.service` runs the server as a systemd user service
+from the checkout, listening on `127.0.0.1:5167` behind a reverse proxy; the
+install steps are at the top of the file.
+
 ## Checks
 
 ```sh

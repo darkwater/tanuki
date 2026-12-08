@@ -1,4 +1,7 @@
-use std::{io, net::SocketAddr};
+use std::{
+    io::{self, IsTerminal},
+    net::SocketAddr,
+};
 
 use tanukid::{core::DEFAULT_CALL_TIMEOUT, serve_with_shutdown, ws};
 use tokio::net::TcpListener;
@@ -21,6 +24,8 @@ enum Error {
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     tracing_subscriber::fmt()
+        // No color codes in the journal or a log file.
+        .with_ansi(io::stdout().is_terminal())
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
