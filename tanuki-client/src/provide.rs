@@ -6,7 +6,7 @@ use std::{marker::PhantomData, sync::Arc};
 
 use futures_util::{FutureExt, future::BoxFuture};
 use tanuki_protocol::{
-    Data, EntityId, InstanceKey, Interface, InterfaceName, MethodName, Properties, ProviderError,
+    Data, EntityId, InstanceKey, Interface, MethodName, PerInterface, PropertiesSet, ProviderError,
     Serve, Value,
 };
 
@@ -109,66 +109,48 @@ where
     }
 }
 
-/// The initial properties of the interfaces one [`Client::provide`] call
-/// provides: a tuple of `Properties` structs, one per interface (a 1-tuple
-/// `(p,)` for one). Implemented for tuples of up to four; the provider `M`
-/// must serve each interface.
-pub trait PropertiesSet<M>: Sized {
-    /// The matching tuple of handles, which the closure receives.
-    type Handles;
-
-    #[doc(hidden)]
-    fn interfaces() -> Vec<InterfaceName>;
-    #[doc(hidden)]
-    fn values(&self) -> Vec<Value>;
-    /// `raws` are in the order of `interfaces()`.
-    #[doc(hidden)]
-    fn handles(raws: &[RawProvided]) -> Self::Handles;
-    #[doc(hidden)]
-    fn dispatches(provider: &Arc<M>) -> Vec<Arc<dyn Dispatch>>;
+/// The [`PerInterface`] family of [`Client::provide`]: maps each interface
+/// to its [`Provided`] handle and remembers how to serve it with `M`. Only
+/// named in `provide`'s bounds; not constructed outside this crate.
+pub struct Handles<M> {
+    raws: Vec<RawProvided>,
+    /// One per interface, in order; called once the implementation exists.
+    served: Vec<ServeWith<M>>,
 }
 
-macro_rules! properties_set {
-    ($($p:ident $index:tt),+) => {
-        impl<M, $($p: Properties),+> PropertiesSet<M> for ($($p,)+)
-        where
-            M: Send + Sync + 'static,
-            $($p::Interface: Serve<M, dispatch(..): Send>,)+
-        {
-            type Handles = ($(Provided<$p::Interface>,)+);
+/// Builds the dispatch route of one interface from the implementation.
+type ServeWith<M> = fn(&Arc<M>) -> Arc<dyn Dispatch>;
 
-            fn interfaces() -> Vec<InterfaceName> {
-                vec![$(InterfaceName::from_static(<$p::Interface as Interface>::NAME)),+]
-            }
+impl<I, M> PerInterface<I> for Handles<M>
+where
+    I: Serve<M, dispatch(..): Send>,
+    M: Send + Sync + 'static,
+{
+    type Item = Provided<I>;
 
-            fn values(&self) -> Vec<Value> {
-                vec![$(self.$index.to_value()),+]
-            }
-
-            fn handles(raws: &[RawProvided]) -> Self::Handles {
-                ($(Provided::new(raws[$index].clone()),)+)
-            }
-
-            fn dispatches(provider: &Arc<M>) -> Vec<Arc<dyn Dispatch>> {
-                vec![$(Arc::new(Served::<$p::Interface, M> {
-                    provider: provider.clone(),
-                    interface: PhantomData,
-                }) as Arc<dyn Dispatch>),+]
-            }
-        }
-    };
+    fn item(&mut self, index: usize) -> Provided<I> {
+        self.served.push(served::<I, M>);
+        Provided::new(self.raws[index].clone())
+    }
 }
 
-properties_set!(P0 0);
-properties_set!(P0 0, P1 1);
-properties_set!(P0 0, P1 1, P2 2);
-properties_set!(P0 0, P1 1, P2 2, P3 3);
+fn served<I, M>(provider: &Arc<M>) -> Arc<dyn Dispatch>
+where
+    I: Serve<M, dispatch(..): Send>,
+    M: Send + Sync + 'static,
+{
+    Arc::new(Served::<I, M> {
+        provider: provider.clone(),
+        interface: PhantomData,
+    })
+}
 
 impl Client {
     /// Provides interfaces on `entity`, all served by one implementation.
     ///
-    /// The interfaces are those of the initial properties (a tuple); `build`
-    /// gets the matching tuple of handles and returns the implementation,
+    /// The interfaces are those of the initial properties (one `Properties`
+    /// struct, or a tuple of up to four); `build`
+    /// gets the matching handle (or tuple of handles) and returns the implementation,
     /// which is shared with the dispatch routes and returned. `build` runs
     /// before anything is sent, so a call arriving right after the server's
     /// answer always finds the implementation; handle methods it calls are
@@ -192,8 +174,8 @@ impl Client {
         build: F,
     ) -> Result<Arc<M>, RequestError>
     where
-        P: PropertiesSet<M>,
-        F: FnOnce(P::Handles) -> M,
+        P: PropertiesSet<Handles<M>>,
+        F: FnOnce(P::Items) -> M,
         M: Send + Sync + 'static,
     {
         let interfaces = P::interfaces();
@@ -213,12 +195,17 @@ impl Client {
                 RawProvided::new(self.clone(), key, hold.clone())
             })
             .collect();
-        let provider = Arc::new(build(P::handles(&raws)));
-        let items = raws
+        let mut handles = Handles {
+            raws,
+            served: Vec::new(),
+        };
+        let provider = Arc::new(build(P::items(&mut handles)));
+        let items = handles
+            .raws
             .into_iter()
             .zip(properties.values())
-            .zip(P::dispatches(&provider))
-            .map(|((raw, value), dispatch)| (raw, value, dispatch))
+            .zip(handles.served)
+            .map(|((raw, value), served)| (raw, value, served(&provider)))
             .collect();
         self.provide_prepared(items, &hold).await?;
         Ok(provider)

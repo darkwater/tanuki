@@ -1,26 +1,22 @@
 error: future cannot be sent between threads safely
   --> tests/compile-fail/non_send_method.rs:33:26
    |
-33 |         .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
-   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ future returned by `dispatch` is not `Send`
+33 |         .provide(entity, lamp::Properties { on: false }, |_| Lamp {
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ future returned by `dispatch` is not `Send`
    |
    = help: within `impl Future<Output = Result<tanuki::Value, ProviderError>>`, the trait `Send` is not implemented for `std::sync::MutexGuard<'_, bool>`
-help: the following other types implement trait `PropertiesSet<M>`
-  --> $WORKSPACE/tanuki-client/src/provide.rs
+help: the following other types implement trait `PropertiesSet<F>`
+  --> $WORKSPACE/tanuki-protocol/src/interface.rs
    |
-   | /         impl<M, $($p: Properties),+> PropertiesSet<M> for ($($p,)+)
+   | /         impl<F, $($p: Properties),+> PropertiesSet<F> for ($($p,)+)
    | |         where
-   | |             M: Send + Sync + 'static,
-   | |             $($p::Interface: Serve<M, dispatch(..): Send>,)+
-   | |                                                          ^
-   | |                                                          |
-   | |                                                          `(P0, P1)`
-   | |                                                          `(P0, P1, P2)`
-   | |__________________________________________________________`(P0, P1, P2, P3)`
-   |                                                            `(P0,)`
+   | |             $(F: PerInterface<$p::Interface>,)+
+   | |                                             ^
+   | |                                             |
+   | |                                             `(P0, P1)`
+   | |_____________________________________________`(P0, P1, P2)`
+   |                                               `(P0, P1, P2, P3)`
 ...
-   |   properties_set!(P0 0);
-   |   --------------------- in this macro invocation
    |   properties_set!(P0 0, P1 1);
    |   --------------------------- in this macro invocation
    |   properties_set!(P0 0, P1 1, P2 2);
@@ -41,8 +37,8 @@ note: required by a bound in `tanuki_client::provide::<impl Client>::provide`
 ...
    |     pub async fn provide<M, P, F>(
 ...
-   |         P: PropertiesSet<M>,
-   |            ^^^^^^^^^^^^^^^^ required by this bound in `tanuki_client::provide::<impl Client>::provide`
+   |         P: PropertiesSet<Handles<M>>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `tanuki_client::provide::<impl Client>::provide`
    = note: this error originates in the macro `properties_set` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error: future cannot be sent between threads safely
@@ -50,28 +46,24 @@ error: future cannot be sent between threads safely
    |
 32 |       let _: Result<Arc<Lamp>, _> = client
    |  ___________________________________^
-33 | |         .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+33 | |         .provide(entity, lamp::Properties { on: false }, |_| Lamp {
 34 | |             state: Mutex::new(false),
 35 | |         })
    | |__________^ future returned by `dispatch` is not `Send`
    |
    = help: within `impl Future<Output = Result<tanuki::Value, ProviderError>>`, the trait `Send` is not implemented for `std::sync::MutexGuard<'_, bool>`
-help: the following other types implement trait `PropertiesSet<M>`
-  --> $WORKSPACE/tanuki-client/src/provide.rs
+help: the following other types implement trait `PropertiesSet<F>`
+  --> $WORKSPACE/tanuki-protocol/src/interface.rs
    |
-   | /         impl<M, $($p: Properties),+> PropertiesSet<M> for ($($p,)+)
+   | /         impl<F, $($p: Properties),+> PropertiesSet<F> for ($($p,)+)
    | |         where
-   | |             M: Send + Sync + 'static,
-   | |             $($p::Interface: Serve<M, dispatch(..): Send>,)+
-   | |                                                          ^
-   | |                                                          |
-   | |                                                          `(P0, P1)`
-   | |                                                          `(P0, P1, P2)`
-   | |__________________________________________________________`(P0, P1, P2, P3)`
-   |                                                            `(P0,)`
+   | |             $(F: PerInterface<$p::Interface>,)+
+   | |                                             ^
+   | |                                             |
+   | |                                             `(P0, P1)`
+   | |_____________________________________________`(P0, P1, P2)`
+   |                                               `(P0, P1, P2, P3)`
 ...
-   |   properties_set!(P0 0);
-   |   --------------------- in this macro invocation
    |   properties_set!(P0 0, P1 1);
    |   --------------------------- in this macro invocation
    |   properties_set!(P0 0, P1 1, P2 2);
@@ -90,7 +82,7 @@ note: future is not `Send` as this value is used across an await
 error: the type `impl Future<Output = Result<Arc<Lamp>, RequestError>>` is not well-formed
   --> tests/compile-fail/non_send_method.rs:33:10
    |
-33 |         .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+33 |         .provide(entity, lamp::Properties { on: false }, |_| Lamp {
    |          ^^^^^^^
 
 error: the type `impl Future<Output = Result<Arc<Lamp>, RequestError>>` is not well-formed
@@ -98,7 +90,7 @@ error: the type `impl Future<Output = Result<Arc<Lamp>, RequestError>>` is not w
    |
 32 |       let _: Result<Arc<Lamp>, _> = client
    |  ___________________________________^
-33 | |         .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+33 | |         .provide(entity, lamp::Properties { on: false }, |_| Lamp {
 34 | |             state: Mutex::new(false),
 35 | |         })
    | |__________^

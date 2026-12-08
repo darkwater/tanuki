@@ -4,7 +4,7 @@
 //! implements, so that generic code can work with any interface. The
 //! client-side half (`Callable`, proxies) lives in `tanuki-client`.
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use core::{fmt::Debug, future::Future};
 
 use crate::{Data, Field, InterfaceName, MethodName, ProviderError, Type, Value};
@@ -59,3 +59,73 @@ pub struct MethodDescription {
     pub params: Vec<Field>,
     pub returns: Type,
 }
+
+/// Maps each interface of a [`PropertiesSet`] to an item: the client maps
+/// them to its handles, an embedded provider can map them to its own.
+pub trait PerInterface<I: Interface> {
+    type Item;
+
+    /// Called once per interface, in the order of
+    /// [`PropertiesSet::interfaces`]; `index` is the position.
+    fn item(&mut self, index: usize) -> Self::Item;
+}
+
+/// The initial properties of the interfaces provided together on one entity:
+/// one `Properties` struct, or a tuple of up to four. `F` maps each interface
+/// to an item ([`PerInterface`]); [`Self::Items`] has the same shape (an item
+/// for a single struct, a tuple of items for a tuple).
+///
+/// Here rather than in the client because only the crate that owns
+/// `Properties` may rely on no tuple implementing it, which is what lets a
+/// single struct and the tuples have impls side by side.
+pub trait PropertiesSet<F>: Sized {
+    type Items;
+
+    fn interfaces() -> Vec<InterfaceName>;
+    /// The properties as values, in the order of [`Self::interfaces`].
+    fn values(&self) -> Vec<Value>;
+    fn items(family: &mut F) -> Self::Items;
+}
+
+impl<P: Properties, F: PerInterface<P::Interface>> PropertiesSet<F> for P {
+    type Items = F::Item;
+
+    fn interfaces() -> Vec<InterfaceName> {
+        vec![InterfaceName::from_static(P::Interface::NAME)]
+    }
+
+    fn values(&self) -> Vec<Value> {
+        vec![self.to_value()]
+    }
+
+    fn items(family: &mut F) -> Self::Items {
+        family.item(0)
+    }
+}
+
+macro_rules! properties_set {
+    ($($p:ident $index:tt),+) => {
+        impl<F, $($p: Properties),+> PropertiesSet<F> for ($($p,)+)
+        where
+            $(F: PerInterface<$p::Interface>,)+
+        {
+            type Items = ($(<F as PerInterface<$p::Interface>>::Item,)+);
+
+            fn interfaces() -> Vec<InterfaceName> {
+                vec![$(InterfaceName::from_static(<$p::Interface as Interface>::NAME)),+]
+            }
+
+            fn values(&self) -> Vec<Value> {
+                vec![$(self.$index.to_value()),+]
+            }
+
+            fn items(family: &mut F) -> Self::Items {
+                ($(<F as PerInterface<$p::Interface>>::item(family, $index),)+)
+            }
+        }
+    };
+}
+
+properties_set!(P0 0, P1 1);
+properties_set!(P0 0, P1 1, P2 2);
+properties_set!(P0 0, P1 1, P2 2, P3 3);

@@ -551,10 +551,11 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   making early calls wait for it, was rejected as more machinery.
 - One `provide` call can provide several interfaces on one entity, served by
   one implementation that implements each interface trait. The interfaces are
-  inferred from a tuple of initial properties; the closure receives a matching
-  tuple of handles. Each properties struct therefore belongs to exactly one
-  interface (generated `Properties::Interface`). `provide` returns `Arc<M>`
-  so the provider can also push changes that don't come from method calls.
+  inferred from the initial properties, one struct or a tuple of up to four;
+  the closure receives the matching handle or tuple of handles. Each
+  properties struct therefore belongs to exactly one interface (generated
+  `Properties::Interface`). `provide` returns `Arc<M>` so the provider can
+  also push changes that don't come from method calls.
 
   ```rust
   let lamp: Arc<HueLamp> = client
@@ -562,6 +563,27 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
                (on_off::Properties { on }, light::Properties { brightness, color }),
                |(on_off, light)| HueLamp { hue, id, on_off, light })
       .await?;
+  let switch = client.provide(&id, on_off::Properties { on }, |on_off| Switch { on_off }).await?;
+  ```
+
+  A single struct next to tuples needs both impls in tanuki-protocol, the
+  crate that owns `Properties` (only there may coherence rely on no tuple
+  implementing it; impl restrictions don't change that). The protocol
+  therefore holds the shape and the client supplies what each interface maps
+  to:
+
+  ```rust
+  // tanuki-protocol (no_std)
+  pub trait PerInterface<I: Interface> { type Item; fn item(&mut self, index: usize) -> Self::Item; }
+  pub trait PropertiesSet<F>: Sized {          // P, (A, B), (A, B, C), (A, B, C, D)
+      type Items;                              // F::Item, or a tuple of them
+      fn interfaces() -> Vec<InterfaceName>;
+      fn values(&self) -> Vec<Value>;
+      fn items(family: &mut F) -> Self::Items;
+  }
+  // tanuki-client: `Handles<M>` maps I to Provided<I>; the Send bounds live here
+  impl<I, M> PerInterface<I> for Handles<M>
+  where I: Serve<M, dispatch(..): Send>, M: Send + Sync + 'static { type Item = Provided<I>; .. }
   ```
 - Calls to a provider are handled concurrently.
 - The client is layered, each layer built on the one below:

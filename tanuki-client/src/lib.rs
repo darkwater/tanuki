@@ -21,7 +21,7 @@ pub use callable::{__private_client, Callable};
 pub use client::Client;
 pub use connection::Connection;
 pub use error::{CallError, ConnectionError, RequestError};
-pub use provide::{PropertiesSet, Provided};
+pub use provide::{Handles, Provided};
 pub use provided::{ProvidedState, RawProvided};
 pub use routes::Dispatch;
 pub use watch::{

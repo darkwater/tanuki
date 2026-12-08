@@ -158,6 +158,46 @@ macro_rules! expect {
     };
 }
 
+struct Switch {
+    on_off: Provided<on_off::Interface>,
+}
+
+impl on_off::Methods for Switch {
+    async fn set(&self, on: bool) {
+        self.on_off.set(on_off::Properties { on });
+    }
+}
+
+#[tokio::test]
+async fn one_interface_needs_no_tuple() {
+    let server = Server::start();
+    let id = entity("hall.switch");
+    let provider = server.client("provider").await;
+    let switch = provider
+        .provide(&id, on_off::Properties { on: false }, |on_off| Switch {
+            on_off,
+        })
+        .await
+        .unwrap();
+    assert_eq!(switch.on_off.state(), ProvidedState::Online);
+
+    let caller = server.client("caller").await;
+    let mut watch = caller
+        .watch::<on_off::Interface>(Selector::Equals(id.clone()))
+        .await
+        .unwrap();
+    expect!(Update::Snapshot(snapshot) = update(&mut watch).await);
+    assert!(!snapshot.get(&id).unwrap().properties.on);
+
+    caller
+        .proxy::<on_off::Interface>(&id)
+        .set(true)
+        .await
+        .unwrap();
+    expect!(Update::Changed { new, .. } = update(&mut watch).await);
+    assert!(new.properties.on);
+}
+
 #[tokio::test]
 async fn two_interfaces_are_served_by_one_implementation() {
     let server = Server::start();

@@ -25,7 +25,7 @@ impl lamp::Methods for Lamp {
 
 async fn provide(client: &Client, entity: &EntityId) {
     let _ = client
-        .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+        .provide(entity, lamp::Properties { on: false }, |_| Lamp {
             on: Rc::new(Cell::new(false)),
         })
         .await;

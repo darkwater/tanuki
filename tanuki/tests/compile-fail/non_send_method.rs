@@ -30,7 +30,7 @@ impl lamp::Methods for Lamp {
 
 async fn provide(client: &Client, entity: &EntityId) {
     let _: Result<Arc<Lamp>, _> = client
-        .provide(entity, (lamp::Properties { on: false },), |_| Lamp {
+        .provide(entity, lamp::Properties { on: false }, |_| Lamp {
             state: Mutex::new(false),
         })
         .await;
