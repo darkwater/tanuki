@@ -31,6 +31,7 @@ async fn start() -> SocketAddr {
 
 struct Response {
     status: u16,
+    head: String,
     body: String,
 }
 
@@ -65,6 +66,7 @@ async fn request(
         .expect("no status");
     Response {
         status,
+        head: head.into(),
         body: body.into(),
     }
 }
@@ -344,6 +346,151 @@ async fn json_maps_to_values_with_integers_and_bytes() {
 #[tokio::test]
 async fn other_methods_are_not_allowed() {
     let address = start().await;
-    let response = request(address, "GET", TARGET, &[], b"").await;
+    let response = request(address, "DELETE", TARGET, &[], b"").await;
     assert_eq!(response.status, 405);
+}
+
+fn parse(response: &Response) -> serde_json::Value {
+    serde_json::from_str(&response.body).expect("the body is not JSON")
+}
+
+/// A push and a WebSocket provide, for the read tests.
+async fn push_and_provide(address: SocketAddr) -> WebSocketStream<MaybeTlsStream<TcpStream>> {
+    let response = push_with(
+        address,
+        TARGET,
+        &[("tanuki-client", "phone-cron")],
+        r#"{"level": 80, "charging": null}"#,
+    )
+    .await;
+    assert_eq!(response.status, 204);
+
+    let mut socket = connect_async(format!("ws://{address}/ws")).await.unwrap().0;
+    let hello = Handshake::Hello {
+        client: "lamp-driver".parse().unwrap(),
+    };
+    let send = |message: Vec<u8>| Message::Binary(message.into());
+    socket
+        .send(send(encode_messagepack(&hello).unwrap()))
+        .await
+        .unwrap();
+    let provide = ClientMessage::Provide {
+        request: RequestId(1),
+        key: InstanceKey {
+            entity: "lamp".parse().unwrap(),
+            interface: "tanuki.on_off".parse().unwrap(),
+        },
+        properties: map([("on", Value::Bool(true))]),
+    };
+    socket
+        .send(send(encode_messagepack(&provide).unwrap()))
+        .await
+        .unwrap();
+    // Welcome, then Done for the provide.
+    for _ in 0..2 {
+        let frame = timeout(WAIT, socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Message::Binary(_)), "{frame:?}");
+    }
+    socket
+}
+
+#[tokio::test]
+async fn reading_everything_nests_entity_interface_instance() {
+    let address = start().await;
+    let _socket = push_and_provide(address).await;
+
+    let response = request(address, "GET", "/entities", &[], b"").await;
+    assert_eq!(response.status, 200);
+    let all = parse(&response);
+
+    let pushed = &all["phone"]["tanuki.battery"];
+    assert_eq!(
+        pushed["properties"],
+        serde_json::json!({"level": 80, "charging": null})
+    );
+    assert_eq!(
+        pushed["provider"],
+        serde_json::json!({"pushed": {"client": "phone-cron"}})
+    );
+    let updated_at = pushed["updated_at"].as_str().unwrap();
+    assert!(
+        updated_at.parse::<tanuki_protocol::Timestamp>().is_ok() && updated_at.ends_with('Z'),
+        "{updated_at}"
+    );
+
+    let online = &all["lamp"]["tanuki.on_off"];
+    assert_eq!(online["properties"], serde_json::json!({"on": true}));
+    let provider = &online["provider"]["online"];
+    assert_eq!(provider["client"], "lamp-driver");
+    assert!(provider["session"].is_i64(), "{provider}");
+    assert_eq!(all.as_object().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn narrower_reads_return_the_sub_objects() {
+    let address = start().await;
+    let _socket = push_and_provide(address).await;
+    let all = parse(&request(address, "GET", "/entities", &[], b"").await);
+
+    let response = request(address, "GET", "/entities/phone", &[], b"").await;
+    assert_eq!(response.status, 200);
+    assert_eq!(parse(&response), all["phone"]);
+
+    let response = request(address, "GET", TARGET, &[], b"").await;
+    assert_eq!(response.status, 200);
+    assert_eq!(parse(&response), all["phone"]["tanuki.battery"]);
+}
+
+#[tokio::test]
+async fn unknown_instances_are_404_and_unknown_entities_empty() {
+    let address = start().await;
+    let _socket = push_and_provide(address).await;
+
+    let response = request(address, "GET", "/entities/phone/tanuki.on_off", &[], b"").await;
+    assert_eq!(response.status, 404);
+    assert!(!response.body.is_empty());
+
+    let response = request(address, "GET", "/entities/nobody", &[], b"").await;
+    assert_eq!(response.status, 200);
+    assert_eq!(parse(&response), serde_json::json!({}));
+}
+
+#[tokio::test]
+async fn reading_an_empty_server_is_an_empty_object() {
+    let address = start().await;
+    let response = request(address, "GET", "/entities", &[], b"").await;
+    assert_eq!(response.status, 200);
+    assert_eq!(parse(&response), serde_json::json!({}));
+}
+
+#[tokio::test]
+async fn reads_are_json_and_bad_names_are_400() {
+    let address = start().await;
+    let response = request(address, "GET", "/entities", &[], b"").await;
+    assert!(
+        response
+            .head
+            .to_lowercase()
+            .contains("content-type: application/json")
+    );
+
+    let response = request(address, "GET", "/entities/Bad%20Entity", &[], b"").await;
+    assert_eq!(response.status, 400);
+    assert!(
+        response.body.contains("invalid entity"),
+        "{}",
+        response.body
+    );
+
+    let response = request(address, "GET", "/entities/phone/not%20valid", &[], b"").await;
+    assert_eq!(response.status, 400);
+    assert!(
+        response.body.contains("invalid interface"),
+        "{}",
+        response.body
+    );
 }

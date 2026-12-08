@@ -6,8 +6,8 @@
 use std::{collections::HashMap, time::Duration};
 
 use tanuki_protocol::{
-    CallId, Change, ClientMessage, ClientName, Instance, InstanceKey, OpError, Provider,
-    RemoteError, RequestId, ServerMessage, SessionId, Timestamp, Value,
+    CallId, Change, ClientMessage, ClientName, Instance, InstanceEntry, InstanceKey, OpError,
+    Provider, Query, RemoteError, RequestId, ServerMessage, SessionId, Timestamp, Value,
 };
 use tracing::{debug, warn};
 
@@ -185,7 +185,7 @@ impl Core {
             } => {
                 let result = self.subscriptions.add(session, subscription, query.clone());
                 if result.is_ok() {
-                    let instances = self.registry.matching(&query);
+                    let instances = self.read(&query);
                     send(
                         fx,
                         session,
@@ -205,6 +205,12 @@ impl Core {
                 done(fx, session, request, result);
             }
         }
+    }
+
+    /// The matching instances in key order: what a subscription starts with.
+    #[must_use]
+    pub fn read(&self, query: &Query) -> Vec<InstanceEntry> {
+        self.registry.matching(query)
     }
 
     /// A provide without a session (an HTTP push): creates or replaces the

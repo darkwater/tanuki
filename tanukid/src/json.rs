@@ -1,4 +1,4 @@
-//! JSON as a way to write [`Value`]s, for the HTTP layer.
+//! JSON as a way to write [`Value`]s, for the HTTP layer, in both directions.
 //!
 //! JSON has no bytes, timestamps or durations. Bytes are written as an object
 //! with exactly one key, `{"$bytes": "<base64>"}` (standard alphabet, padded).
@@ -6,7 +6,10 @@
 //! not `1.0`) and a `Float` otherwise; the typed side accepts either where a
 //! whole number is meant (see "Numbers are loose" in the spec).
 //!
-//! Only JSON to `Value` exists for now.
+//! [`to_json`] is only partly reversible. A `NaN` or infinite `Float` becomes
+//! `null`, a `Timestamp` an RFC 3339 string and a `Duration` a number of
+//! seconds (a float); [`from_json`] reads those back as a `Null`, a `String`
+//! and a `Float`.
 
 use std::collections::BTreeMap;
 
@@ -54,6 +57,38 @@ pub fn from_json(json: serde_json::Value) -> Result<Value, JsonError> {
             }
         }
     })
+}
+
+/// Converts a [`Value`] into JSON; see the module docs for the lossy cases.
+#[must_use]
+pub fn to_json(value: &Value) -> serde_json::Value {
+    use serde_json::Value as Json;
+    match value {
+        Value::Null => Json::Null,
+        Value::Bool(b) => Json::Bool(*b),
+        Value::Int(int) => Json::from(*int),
+        // `from_f64` refuses NaN and infinities.
+        Value::Float(float) => {
+            serde_json::Number::from_f64(*float).map_or(Json::Null, Json::Number)
+        }
+        Value::String(s) => Json::String(s.clone()),
+        Value::Bytes(bytes) => {
+            let mut object = serde_json::Map::new();
+            object.insert(BYTES_KEY.into(), Json::String(STANDARD.encode(bytes)));
+            Json::Object(object)
+        }
+        Value::List(items) => Json::Array(items.iter().map(to_json).collect()),
+        Value::Map(map) => Json::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), to_json(value)))
+                .collect(),
+        ),
+        Value::Timestamp(timestamp) => Json::String(timestamp.to_string()),
+        Value::Duration(duration) => {
+            // Finite, so `from_f64` accepts it.
+            serde_json::Number::from_f64(duration.as_secs_f64()).map_or(Json::Null, Json::Number)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -115,5 +150,55 @@ mod tests {
         ));
         // Padding is required.
         assert!(from_json(json!({"$bytes": "aGk"})).is_err());
+    }
+
+    #[test]
+    fn reversible_values_round_trip() {
+        let value = Value::from_iter([
+            ("n", Value::Null),
+            ("b", Value::Bool(false)),
+            ("i", Value::Int(-7)),
+            ("f", Value::Float(0.5)),
+            ("s", "x".into()),
+            ("bytes", Value::Bytes(vec![0, 255, 1])),
+            ("l", Value::List(vec![Value::Int(1), Value::Float(2.5)])),
+            ("o", Value::from_iter([("k", Value::Int(1))])),
+        ]);
+        assert_eq!(from_json(to_json(&value)).unwrap(), value);
+    }
+
+    #[test]
+    fn bytes_are_padded_standard_base64() {
+        assert_eq!(
+            to_json(&Value::Bytes(b"hi".to_vec())),
+            json!({"$bytes": "aGk="})
+        );
+    }
+
+    #[test]
+    fn non_finite_floats_are_null() {
+        for float in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(to_json(&Value::Float(float)), json!(null));
+        }
+    }
+
+    #[test]
+    fn timestamps_are_rfc3339_and_durations_seconds() {
+        let timestamp = "2026-12-09T00:10:00Z".parse().unwrap();
+        assert_eq!(
+            to_json(&Value::Timestamp(timestamp)),
+            json!("2026-12-09T00:10:00Z")
+        );
+        assert_eq!(
+            to_json(&Value::Duration(
+                tanuki_protocol::SignedDuration::from_millis(1500)
+            )),
+            json!(1.5)
+        );
+        // Not reversible: they come back as a string and a float.
+        assert_eq!(
+            from_json(to_json(&Value::Timestamp(timestamp))).unwrap(),
+            Value::String("2026-12-09T00:10:00Z".into())
+        );
     }
 }

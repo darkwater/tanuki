@@ -1,12 +1,18 @@
-//! The HTTP side: pushing properties without a session.
+//! The HTTP side: pushing and reading properties without a session.
 //!
 //! `PUT /entities/{entity}/{interface}` with a JSON body sets the instance's
 //! properties as if provided without a session (`Provider::Pushed`). The
 //! client name comes from the [`CLIENT_HEADER`] header or the `client` query
 //! parameter. Success is `204`; failures are a status with a plain-text
 //! reason.
+//!
+//! `GET /entities`, `GET /entities/{entity}` and
+//! `GET /entities/{entity}/{interface}` return a snapshot as JSON, nested
+//! entity, interface, instance like the path (the narrower ones return the
+//! sub-object). An instance is its `Data` value as JSON. An unknown instance
+//! is `404`; an entity without instances is an empty object.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::{
     Router,
@@ -14,9 +20,12 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
-    routing::put,
+    routing::{get, put},
 };
-use tanuki_protocol::{ClientName, EntityId, InstanceKey, InterfaceName, MAX_FRAME, NameError};
+use tanuki_protocol::{
+    ClientName, Data, EntityId, InstanceKey, InterfaceName, MAX_FRAME, NameError,
+    Query as SnapshotQuery, Selector,
+};
 use tracing::debug;
 
 use crate::{
@@ -31,10 +40,15 @@ pub const CLIENT_HEADER: &str = "tanuki-client";
 /// headers.
 pub const CLIENT_PARAMETER: &str = "client";
 
-/// Serves the push endpoint.
+/// Serves the push and read endpoints.
 pub fn router(core: CoreHandle) -> Router {
     Router::new()
-        .route("/entities/{entity}/{interface}", put(push))
+        .route("/entities", get(read_all))
+        .route("/entities/{entity}", get(read_entity))
+        .route(
+            "/entities/{entity}/{interface}",
+            put(push).get(read_instance),
+        )
         // Explicit rather than axum's default of 2 MB: the same as a frame.
         .layer(DefaultBodyLimit::max(MAX_FRAME))
         .with_state(core)
@@ -129,4 +143,86 @@ async fn push(
         .await
         .map_err(|_| PushError::Stopped)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ReadError {
+    #[error("invalid entity: {0}")]
+    Entity(NameError),
+    #[error("invalid interface: {0}")]
+    Interface(NameError),
+    #[error("no such instance")]
+    NotFound,
+    #[error("the server is shutting down")]
+    Stopped,
+}
+
+impl IntoResponse for ReadError {
+    fn into_response(self) -> Response {
+        let status = match self {
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::Stopped => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        (status, self.to_string()).into_response()
+    }
+}
+
+type Entities = BTreeMap<String, BTreeMap<String, serde_json::Value>>;
+
+/// Reads a snapshot nested entity, interface, instance.
+async fn snapshot(core: &CoreHandle, query: SnapshotQuery) -> Result<Entities, ReadError> {
+    let entries = core.read(query).await.map_err(|_| ReadError::Stopped)?;
+    let mut entities = Entities::new();
+    for entry in entries {
+        entities
+            .entry(entry.key.entity.to_string())
+            .or_default()
+            .insert(
+                entry.key.interface.to_string(),
+                json::to_json(&entry.instance.to_value()),
+            );
+    }
+    Ok(entities)
+}
+
+async fn read_all(State(core): State<CoreHandle>) -> Result<axum::Json<Entities>, ReadError> {
+    debug!("read all over HTTP");
+    Ok(axum::Json(snapshot(&core, SnapshotQuery::ALL).await?))
+}
+
+async fn read_entity(
+    State(core): State<CoreHandle>,
+    Path(entity): Path<String>,
+) -> Result<axum::Json<BTreeMap<String, serde_json::Value>>, ReadError> {
+    let entity: EntityId = entity.parse().map_err(ReadError::Entity)?;
+    debug!(%entity, "read entity over HTTP");
+    let query = SnapshotQuery {
+        entity: Selector::Equals(entity.clone()),
+        interface: Selector::Any,
+    };
+    let mut entities = snapshot(&core, query).await?;
+    Ok(axum::Json(
+        entities.remove(&entity.to_string()).unwrap_or_default(),
+    ))
+}
+
+async fn read_instance(
+    State(core): State<CoreHandle>,
+    Path((entity, interface)): Path<(String, String)>,
+) -> Result<axum::Json<serde_json::Value>, ReadError> {
+    let entity: EntityId = entity.parse().map_err(ReadError::Entity)?;
+    let interface: InterfaceName = interface.parse().map_err(ReadError::Interface)?;
+    let key = InstanceKey { entity, interface };
+    debug!(%key, "read instance over HTTP");
+    let query = SnapshotQuery {
+        entity: Selector::Equals(key.entity.clone()),
+        interface: Selector::Equals(key.interface.clone()),
+    };
+    let mut entities = snapshot(&core, query).await?;
+    entities
+        .remove(&key.entity.to_string())
+        .and_then(|mut interfaces| interfaces.remove(&key.interface.to_string()))
+        .map(axum::Json)
+        .ok_or(ReadError::NotFound)
 }

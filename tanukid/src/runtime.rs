@@ -11,7 +11,8 @@ use std::{
 };
 
 use tanuki_protocol::{
-    CallId, ClientMessage, ClientName, InstanceKey, ServerMessage, SessionId, Timestamp, Value,
+    CallId, ClientMessage, ClientName, InstanceEntry, InstanceKey, Query, ServerMessage, SessionId,
+    Timestamp, Value,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -47,6 +48,11 @@ pub enum Input {
         key: InstanceKey,
         client: ClientName,
         properties: Value,
+    },
+    /// A snapshot without a session, e.g. for the HTTP endpoint.
+    Read {
+        query: Query,
+        reply: oneshot::Sender<Vec<InstanceEntry>>,
     },
     CallTimedOut {
         call: CallId,
@@ -109,6 +115,16 @@ impl CoreHandle {
             })
             .await
             .map_err(|_| CoreStopped)
+    }
+
+    /// The instances matching `query`, as a subscription would start with.
+    pub async fn read(&self, query: Query) -> Result<Vec<InstanceEntry>, CoreStopped> {
+        let (reply, answer) = oneshot::channel();
+        self.inputs
+            .send(Input::Read { query, reply })
+            .await
+            .map_err(|_| CoreStopped)?;
+        answer.await.map_err(|_| CoreStopped)
     }
 
     pub async fn disconnected(&self, session: SessionId) -> Result<(), CoreStopped> {
@@ -177,6 +193,10 @@ impl Runtime {
             } => {
                 self.core.push(now, key, client, properties, &mut fx);
                 self.apply(now, fx);
+            }
+            Input::Read { query, reply } => {
+                // The requester may have gone away.
+                let _ = reply.send(self.core.read(&query));
             }
             Input::CallTimedOut { call } => {
                 self.core.call_timed_out(call, &mut fx);

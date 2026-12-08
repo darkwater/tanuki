@@ -46,6 +46,13 @@ Interfaces are declared with `#[tanuki::interface]` (traits, descriptions,
 cargo run -p tanukid       # listens on 127.0.0.1:5167; set TANUKI_LISTEN to change
 ```
 
+Read a snapshot over HTTP as JSON, nested entity, interface, instance (also
+`/entities` and `/entities/phone`):
+
+```sh
+curl -s http://127.0.0.1:5167/entities/phone/tanuki.battery | jq .properties.level
+```
+
 Connect a WebSocket to `/ws`. Clients speak MessagePack in binary frames,
 one message per frame; a text frame closes the connection with code 1003. The
 first frame is the handshake. The messages below are shown in JSON-like
