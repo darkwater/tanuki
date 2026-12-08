@@ -1,8 +1,9 @@
 # Toolchain
 
-- Pinned: `nightly-2026-10-01` (rustc 1.101.0-nightly), with rustfmt and
-  Clippy, in `rust-toolchain.toml`. Chosen because it was the known-good pin of
-  the previous incarnation; upgrade deliberately.
+- Pinned: `nightly-2026-12-01` (rustc 1.102.0-nightly, 75a3786af
+  2026-11-30), with rustfmt and Clippy, in `rust-toolchain.toml`. Upgraded
+  from `nightly-2026-10-01` (the previous incarnation's known-good pin) on
+  2026-12-08 with no code changes needed; upgrade deliberately.
 - Extra target: `riscv32imac-unknown-none-elf` (ESP32-C6 class), used to check
   that `tanuki-protocol` and `tanuki-client-core` build as `no_std` + `alloc`:
 
