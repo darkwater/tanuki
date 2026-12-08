@@ -63,8 +63,10 @@ impl Model {
     }
 }
 
-/// What the user picked: an entity, and an interface on it. Kept by name, so it
-/// stays put while the instances update.
+/// What the user picked: an entity, and an interface. Both are kept by name
+/// and independently, so the selection stays put while the instances update,
+/// and the interface stays selected when picking another entity (to compare
+/// the same interface across entities).
 #[derive(Debug, Default)]
 pub struct Selection {
     entity: Option<EntityId>,
@@ -76,8 +78,9 @@ pub struct Selection {
 pub enum Selected<'a> {
     /// No instance is selected.
     Nothing,
-    /// The selected instance isn't in the model (any more).
-    Gone(InstanceKey),
+    /// The selected entity doesn't have the selected interface (or no longer
+    /// does).
+    Absent(InstanceKey),
     Instance(InstanceKey, &'a Arc<Instance>),
 }
 
@@ -92,13 +95,9 @@ impl Selection {
         self.interface.as_ref()
     }
 
-    /// Selecting another entity drops the interface; selecting the same one
-    /// again keeps it.
+    /// Keeps the selected interface.
     pub fn select_entity(&mut self, entity: EntityId) {
-        if self.entity.as_ref() != Some(&entity) {
-            self.interface = None;
-            self.entity = Some(entity);
-        }
+        self.entity = Some(entity);
     }
 
     pub fn select_interface(&mut self, interface: InterfaceName) {
@@ -116,7 +115,7 @@ impl Selection {
         };
         match model.instances.get(&key) {
             Some(instance) => Selected::Instance(key, instance),
-            None => Selected::Gone(key),
+            None => Selected::Absent(key),
         }
     }
 }
@@ -236,20 +235,34 @@ mod tests {
         model.set_instances(instances(&[("desk", "tanuki.on_off", 1)]));
         assert_eq!(
             selection.lookup(&model),
-            Selected::Gone(key("phone", "tanuki.battery"))
+            Selected::Absent(key("phone", "tanuki.battery"))
         );
         model.set_instances(instances(&[("phone", "tanuki.battery", 3)]));
         assert!(matches!(selection.lookup(&model), Selected::Instance(..)));
     }
 
     #[test]
-    fn selecting_another_entity_drops_the_interface() {
+    fn selecting_another_entity_keeps_the_interface() {
+        let mut model = Model::default();
+        model.set_instances(instances(&[
+            ("phone", "tanuki.battery", 1),
+            ("laptop", "tanuki.battery", 2),
+            ("desk", "tanuki.on_off", 3),
+        ]));
         let mut selection = Selection::default();
         selection.select_entity("phone".parse().unwrap());
         selection.select_interface("tanuki.battery".parse().unwrap());
-        selection.select_entity("phone".parse().unwrap());
-        assert!(selection.interface().is_some());
+
+        selection.select_entity("laptop".parse().unwrap());
+        let Selected::Instance(_, found) = selection.lookup(&model) else {
+            panic!("the laptop's battery should be selected");
+        };
+        assert_eq!(found.properties, Value::Int(2));
+
         selection.select_entity("desk".parse().unwrap());
-        assert!(selection.interface().is_none());
+        assert_eq!(
+            selection.lookup(&model),
+            Selected::Absent(key("desk", "tanuki.battery"))
+        );
     }
 }

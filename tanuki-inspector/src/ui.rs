@@ -180,9 +180,9 @@ fn details_pane(ui: &mut egui::Ui, model: &Model, selection: &Selection) {
         Selected::Nothing => {
             ui.weak("select an interface");
         }
-        Selected::Gone(key) => {
+        Selected::Absent(key) => {
             ui.heading(header(&key));
-            ui.label("This instance no longer exists.");
+            ui.label(format!("{} has no {}.", key.entity, key.interface));
         }
         Selected::Instance(key, instance) => {
             ui.heading(header(&key));
