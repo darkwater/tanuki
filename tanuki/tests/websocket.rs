@@ -5,9 +5,9 @@ use std::{net::SocketAddr, time::Duration};
 use futures_util::{SinkExt, StreamExt};
 use tanuki::ws::Config;
 use tanuki_protocol::{
-    CallError, CallId, Change, ClientMessage, Handshake, Instance, InstanceKey, Provider, Query,
-    RequestId, ServerMessage, SessionId, SubscriptionId, Value, decode_messagepack,
-    encode_messagepack,
+    CallError, CallId, Change, ClientMessage, Handshake, Instance, InstanceKey, MAX_FRAME,
+    Provider, Query, RequestId, ServerMessage, SessionId, SubscriptionId, Value,
+    decode_messagepack, encode_messagepack,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
@@ -405,4 +405,31 @@ async fn a_peer_that_goes_silent_is_dropped_and_its_instances_go_offline() {
     let offline = watcher.expect_instance_change().await;
     assert!(matches!(offline.provider, Provider::Offline { .. }));
     drop(provider);
+}
+
+fn bytes(len: usize) -> Value {
+    [("blob", Value::Bytes(vec![0xab; len]))]
+        .into_iter()
+        .collect()
+}
+
+#[tokio::test]
+async fn a_frame_just_under_the_limit_is_accepted() {
+    let address = start(Config::default()).await;
+    let mut client = TestClient::connect(address, "big").await;
+    // `provide` asserts the Done
+    client.provide(1, &lamp(), bytes(MAX_FRAME - 1024)).await;
+}
+
+#[tokio::test]
+async fn a_frame_over_the_limit_closes_the_connection_with_1009() {
+    let address = start(Config::default()).await;
+    let mut client = TestClient::connect(address, "too_big").await;
+    // The server may close while the client is still writing, so the send
+    // can fail with a reset.
+    let _ = client
+        .socket
+        .send(Message::Binary(vec![0; MAX_FRAME + 1].into()))
+        .await;
+    assert_eq!(client.expect_closed().await, Some(1009));
 }

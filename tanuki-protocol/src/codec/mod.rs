@@ -16,6 +16,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use self::{de::DecodeError, ser::EncodeError};
 
+/// The most bytes a client may send in one frame. Provisional.
+pub const MAX_FRAME: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, thiserror::Error)]
 pub enum CodecError {
     #[error("MessagePack encoding: {0}")]

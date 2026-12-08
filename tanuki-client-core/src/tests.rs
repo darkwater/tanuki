@@ -7,7 +7,7 @@ use tanuki_protocol::{
     Timestamp, Value,
 };
 
-use crate::{ClientCore, Event, ExpectedAnswer, ProtocolError, Routes};
+use crate::{Event, ExpectedAnswer, MessageCore, ProtocolError, Routes};
 
 struct TestRoutes;
 
@@ -17,7 +17,7 @@ impl Routes for TestRoutes {
     type Provided = &'static str;
 }
 
-type Core = ClientCore<TestRoutes>;
+type Core = MessageCore<TestRoutes>;
 
 fn key(entity: &str, interface: &str) -> InstanceKey {
     InstanceKey {
@@ -681,4 +681,45 @@ fn disconnected_returns_everything_held() {
     assert_eq!(gone.requests, vec![1, 2, 3, 4]);
     assert_eq!(gone.subscriptions, vec!["sub"]);
     assert_eq!(gone.provided, vec!["pending", "table"]);
+}
+
+#[test]
+fn set_online_sends_provide_and_keeps_the_table_entry() {
+    let mut core = welcomed();
+    provided_lamp(&mut core, "lamp");
+
+    let message = core.set_online(lamp(), Value::Null, 5).unwrap();
+    assert!(matches!(message, ClientMessage::Provide { .. }));
+    // its Done is a plain answer
+    assert_eq!(
+        done_route(&mut core, done(request_id(&message).0, Ok(()))).0,
+        5
+    );
+    assert!(matches!(
+        core.receive(invoke()).unwrap(),
+        Event::Invoke {
+            provided: &"lamp",
+            ..
+        }
+    ));
+
+    // and a failed one changes nothing either
+    let message = core.set_online(lamp(), Value::Null, 6).unwrap();
+    let failed = done(request_id(&message).0, Err(OpError::ProvidedByOther));
+    assert_eq!(done_route(&mut core, failed).0, 6);
+    assert!(matches!(
+        core.receive(invoke()).unwrap(),
+        Event::Invoke { .. }
+    ));
+}
+
+#[test]
+fn set_online_for_an_unprovided_instance_registers_nothing() {
+    let mut core = welcomed();
+    assert_eq!(
+        core.set_online(lamp(), Value::Null, 5).err(),
+        Some(crate::NotProvided(lamp()))
+    );
+    let held = core.disconnected();
+    assert!(held.requests.is_empty());
 }

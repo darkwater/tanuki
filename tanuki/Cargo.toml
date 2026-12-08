@@ -12,6 +12,9 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# Only to recognise the capacity error axum passes through; must match the
+# tungstenite version axum uses.
+tungstenite = { version = "0.29.0", default-features = false }
 
 [dev-dependencies]
 tokio-tungstenite = "0.30.0"

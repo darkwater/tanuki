@@ -6,7 +6,7 @@ use tanuki_protocol::{
     MethodName, OpError, Query, RequestId, ServerMessage, SessionId, SubscriptionId, Value,
 };
 
-use crate::{ExpectedAnswer, ProtocolError};
+use crate::{ExpectedAnswer, NotProvided, ProtocolError};
 
 /// The route types the layer above chooses.
 pub trait Routes {
@@ -57,7 +57,9 @@ impl<R: Routes> Pending<R> {
     }
 }
 
-pub struct ClientCore<R: Routes> {
+/// The message level of the sans-io core: protocol messages in and out, no
+/// codec. [`ClientCore`](crate::ClientCore) wraps it with frames.
+pub struct MessageCore<R: Routes> {
     session: Option<SessionId>,
     next_id: u64,
     pending: BTreeMap<RequestId, Pending<R>>,
@@ -110,7 +112,7 @@ pub struct Disconnected<R: Routes> {
     pub provided: Vec<R::Provided>,
 }
 
-impl<R: Routes> ClientCore<R> {
+impl<R: Routes> MessageCore<R> {
     #[must_use]
     pub fn new(client: ClientName) -> (Self, Handshake) {
         let core = Self {
@@ -157,6 +159,39 @@ impl<R: Routes> ClientCore<R> {
             request,
             key,
             properties,
+        }
+    }
+
+    /// Brings a provided instance back online: sends `Provide` for an instance
+    /// already in the provided table and keeps the table entry, so its dispatch
+    /// route stays. The `Done` is a plain answer; the table doesn't change
+    /// either way. Registers nothing and drops the route if the instance isn't
+    /// in the table.
+    pub fn set_online(
+        &mut self,
+        key: InstanceKey,
+        properties: Value,
+        route: R::Request,
+    ) -> Result<ClientMessage, NotProvided> {
+        if !self.provided.contains_key(&key) {
+            return Err(NotProvided(key));
+        }
+        let request = self.request(Pending::Op(Op::Plain(route)));
+        Ok(ClientMessage::Provide {
+            request,
+            key,
+            properties,
+        })
+    }
+
+    /// Forgets a request just made by one of the request methods because its
+    /// message couldn't be sent: removes the pending entry (dropping its
+    /// routes) and, for a subscribe, the subscription entry. The ID counter
+    /// stays advanced.
+    pub(crate) fn rollback(&mut self, request: RequestId) {
+        if let Some(Pending::Op(Op::Subscribe { subscription, .. })) = self.pending.remove(&request)
+        {
+            self.subscriptions.remove(&subscription);
         }
     }
 

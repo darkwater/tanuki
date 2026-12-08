@@ -427,10 +427,13 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   client.closed().await;      // () — any clone can learn *that* it ended
   ```
 
-- The sans-io core owns the codec: it takes in and hands out frames
-  (`Vec<u8>`), with `receive(&frame)` failing with `Decode` or `Protocol`.
-  Its message-level API stays public underneath (also used by its tests).
-  The hello stays its own type; the core encodes it.
+- The sans-io core owns the codec: `ClientCore<R>` wraps `MessageCore<R>`
+  with the same methods, taking in and handing out frames (`Vec<u8>`).
+  Request methods return `Result<Vec<u8>, FrameError>` and leave the state
+  unchanged on failure; `receive(&frame)` fails with `Decode` or `Protocol`;
+  `ret` never fails and replaces a result that can't be sent with
+  `Err(TooLarge)`. The message-level API stays public underneath (also used
+  by its tests). The hello stays its own type; the core encodes it.
 - A transport therefore only moves byte frames: futures'
   `Stream<Item = Result<Vec<u8>, E>> + Sink<Vec<u8>, Error = E>`. The
   WebSocket transport maps binary frames to `Vec<u8>` (a text frame from the
@@ -461,12 +464,12 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
       type Provided;       // async layer: (Arc<dyn Dispatch>, RevokeSignal)
   }
 
-  impl<R: Routes> ClientCore<R> {
+  impl<R: Routes> MessageCore<R> {
       pub fn new(client: ClientName) -> (Self, Handshake);
       pub fn call(&mut self, key, method, args, timeout, route: R::Request) -> ClientMessage;
       pub fn provide(&mut self, key, properties, route: R::Request, provided: R::Provided) -> ClientMessage;
       pub fn subscribe(&mut self, query, route: R::Request, subscription: R::Subscription) -> ClientMessage;
-      // update / emit / set_offline / remove / unsubscribe likewise
+      // update / emit / set_offline / set_online / remove / unsubscribe likewise
       pub fn ret(&mut self, call: CallId, result: Result<Value, CallError>) -> ClientMessage;
       pub fn receive(&mut self, message: ServerMessage) -> Result<Event<'_, R>, ProtocolError>;
   }
@@ -622,6 +625,7 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
       Timeout,
       UnknownMethod,
       InvalidArguments(String),
+      TooLarge,            // request or result exceeds MAX_FRAME
       #[serde(skip)]
       Disconnected,
   }

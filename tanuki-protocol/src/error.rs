@@ -38,6 +38,8 @@ pub enum CallError {
     UnknownMethod,
     #[error("the provider couldn't decode the arguments: {0}")]
     InvalidArguments(String),
+    #[error("the request or its result exceeds the frame size limit")]
+    TooLarge,
     /// Produced only by the client library when its connection to the server
     /// ends; never sent over the wire.
     #[serde(skip)]
@@ -54,5 +56,15 @@ mod tests {
     fn disconnected_never_appears_on_the_wire() {
         assert!(to_value(&CallError::Disconnected).is_err());
         assert!(to_value(&CallError::Timeout).is_ok());
+    }
+
+    #[test]
+    fn too_large_is_a_wire_variant() {
+        let value = to_value(&CallError::TooLarge).unwrap();
+        assert_eq!(value, crate::Value::from("too_large"));
+        assert_eq!(
+            crate::from_value::<CallError>(&value).unwrap(),
+            CallError::TooLarge
+        );
     }
 }

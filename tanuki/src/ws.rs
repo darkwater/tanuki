@@ -14,8 +14,8 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use tanuki_protocol::{
-    ClientMessage, ClientName, CodecError, Handshake, ServerMessage, SessionId, decode_messagepack,
-    encode_messagepack,
+    ClientMessage, ClientName, CodecError, Handshake, MAX_FRAME, ServerMessage, SessionId,
+    decode_messagepack, encode_messagepack,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -34,6 +34,8 @@ const POLICY_VIOLATION: u16 = 1008;
 const UNSUPPORTED_DATA: u16 = 1003;
 /// Close code: a frame's payload couldn't be decoded.
 const INVALID_PAYLOAD: u16 = 1007;
+/// Close code: the peer sent a frame over [`MAX_FRAME`].
+const MESSAGE_TOO_BIG: u16 = 1009;
 /// Close code: the server is dropping the connection.
 const GOING_AWAY: u16 = 1001;
 /// A close reason must fit in a control frame together with the code.
@@ -76,7 +78,10 @@ pub fn router(core: CoreHandle, config: Config) -> Router {
 }
 
 async fn upgrade(State(state): State<AppState>, socket: WebSocketUpgrade) -> Response {
-    socket.on_upgrade(move |socket| connection(socket, state))
+    socket
+        .max_message_size(MAX_FRAME)
+        .max_frame_size(MAX_FRAME)
+        .on_upgrade(move |socket| connection(socket, state))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -208,6 +213,12 @@ async fn read_loop(
                 return None;
             }
             Ok(Some(Err(error))) => {
+                if is_too_big(&error) {
+                    return Some(CloseRequest {
+                        code: MESSAGE_TOO_BIG,
+                        reason: format!("frame exceeds the limit of {MAX_FRAME} bytes"),
+                    });
+                }
                 debug!(%session, %error, "socket error");
                 return None;
             }
@@ -241,6 +252,20 @@ async fn read_loop(
             }
         }
     }
+}
+
+/// Whether the socket failed because the peer exceeded the size limit.
+fn is_too_big(error: &axum::Error) -> bool {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<tungstenite::Error>())
+        .is_some_and(|error| {
+            matches!(
+                error,
+                tungstenite::Error::Capacity(
+                    tungstenite::error::CapacityError::MessageTooLong { .. }
+                )
+            )
+        })
 }
 
 async fn write_loop(

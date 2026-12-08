@@ -1,4 +1,4 @@
-use tanuki_protocol::{InstanceKey, RequestId, SubscriptionId};
+use tanuki_protocol::{CodecError, InstanceKey, RequestId, SubscriptionId};
 
 /// Which message kind answers a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,4 +26,30 @@ pub enum ProtocolError {
     UnknownSubscription(SubscriptionId),
     #[error("message for instance not provided by this client: {0:?}")]
     UnknownInstance(InstanceKey),
+}
+
+/// `set_online` for an instance this client doesn't provide (never provided,
+/// revoked or removed).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("instance not provided by this client: {0:?}")]
+pub struct NotProvided(pub InstanceKey);
+
+/// A request couldn't be turned into a frame. The core's state is unchanged.
+#[derive(Debug, thiserror::Error)]
+pub enum FrameError {
+    #[error("the frame ({size} bytes) exceeds the frame size limit")]
+    TooLarge { size: usize },
+    #[error("couldn't encode the message: {0}")]
+    Encode(#[from] CodecError),
+    #[error(transparent)]
+    NotProvided(#[from] NotProvided),
+}
+
+/// A received frame was rejected. The state is unchanged.
+#[derive(Debug, thiserror::Error)]
+pub enum ReceiveError {
+    #[error("couldn't decode the frame: {0}")]
+    Decode(#[from] CodecError),
+    #[error(transparent)]
+    Protocol(#[from] ProtocolError),
 }
