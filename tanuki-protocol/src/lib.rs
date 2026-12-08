@@ -15,6 +15,7 @@ mod ids;
 mod instance;
 mod message;
 mod names;
+mod payload;
 mod query;
 mod value;
 
@@ -25,5 +26,6 @@ pub use instance::*;
 pub use jiff::Timestamp;
 pub use message::*;
 pub use names::*;
+pub use payload::{PayloadError, from_value, to_value};
 pub use query::*;
 pub use value::*;
