@@ -42,22 +42,60 @@ convention.
   - **Methods:** calls from other clients, routed to the provider, which
     replies. This is how clients write to or command an interface.
 - In Rust this maps to: struct properties, enum events, trait/impl methods.
-  An interface is declared as a trait; a provider implements that trait and
-  updates its properties through a handle it holds:
+  An interface is declared as an inline module holding all three parts; a
+  provider implements the methods trait and updates its properties through a
+  handle it holds:
 
   ```rust
-  #[tanuki::interface(name = "tanuki.on_off", properties = OnOffProperties, events = !)]
-  pub trait OnOff {
-      async fn set(&self, on: bool);
+  #[tanuki::interface("tanuki.on_off")]
+  pub mod on_off {
+      pub struct Properties { pub on: bool }   // the macro adds the derives
+      pub enum Event { .. }                    // optional; missing means `!`
+      pub trait Methods {
+          async fn set(&self, on: bool);
+      }
   }
 
-  impl OnOff for HueLamp {
+  impl on_off::Methods for HueLamp {
       async fn set(&self, on: bool) {
           self.hue.set_on(self.id, on).await;
-          self.on_off.set(OnOffProperties { on });
+          self.on_off.set(on_off::Properties { on });
       }
   }
   ```
+
+  The macro re-emits the module and adds:
+
+  ```rust
+  pub enum Interface {}                      // NAME, Properties, Event
+  impl tanuki::Properties for Properties { type Interface = Interface; }
+  pub trait Methods: Send + Sync + 'static { // async fn rewritten so futures are Send;
+      fn set(&self, on: bool) -> impl Future<Output = ()> + Send;  // impls still write async fn
+  }
+  // provider side; on the marker because of the orphan rule
+  impl<M: Methods> tanuki::Serve<M> for Interface {
+      fn dispatch<'a>(provider: &'a M, method: &MethodName, args: Value)
+          -> BoxFuture<'a, Result<Value, CallError>>;  // UnknownMethod, InvalidArguments
+  }
+  pub struct Proxy { .. }                    // caller side
+  impl Proxy {
+      pub async fn set(&self, on: bool) -> Result<(), CallError>;
+      pub fn with_timeout(self, timeout: Duration) -> Self;
+  }
+  ```
+- **Requirement:** interface definitions must not trip up rust-analyzer.
+  Goto definition on a method (proxy call or provider), a properties field or
+  an event variant must land on the user-written definition. Generated items
+  reuse the user's identifier tokens (keeping their spans); new names get the
+  span of the attribute's name literal. If the input doesn't parse, the macro
+  emits it unchanged plus a `compile_error!`, so user-written items keep
+  resolving. Measured on rust-analyzer 1.102.0-nightly (2026-12-07) with a
+  prototype of this design and of a trait-attribute alternative; the
+  alternative was more robust while typing (only errors inside the trait
+  hide generated items, not errors in the properties or events), but the
+  module form was chosen for keeping an interface in one unit.
+  **Possible later improvement:** parse methods individually so the proxy
+  keeps the finished methods while one is half-typed.
 - There is no atomicity across interfaces. `tanuki.light.set()` may also turn
   the lamp on although on/off belongs to `tanuki.on_off`; the provider updates
   `light` before `on_off` and brief inconsistency is accepted.
@@ -126,8 +164,13 @@ convention.
   map). The server looks up the online provider, records a pending call under
   a server-assigned call ID and forwards it. The provider returns a result,
   which the server forwards to the caller.
+- Arguments travel as a map keyed by parameter name (`"args": {"on": true}`);
+  a method without parameters sends an empty map. The return value travels
+  as itself.
 - The server doesn't know domain errors: a method returning `Result<T, E>`
-  serializes that whole result as its opaque return value.
+  serializes that whole result as its opaque return value (serde's
+  `{"Ok": ..}` / `{"Err": ..}`), which becomes the inner `Result` for the
+  caller.
 - A pending call belongs to the provider's session, not to the instance:
   marking the instance offline or removing it doesn't fail the call; the
   provider's session ending does (`ProviderGone`). If the caller disconnects,
@@ -302,7 +345,7 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   ```rust
   let lamp: Arc<HueLamp> = client
       .provide(&lamp_id,
-               (OnOffProperties { on }, LightProperties { brightness, color }),
+               (on_off::Properties { on }, light::Properties { brightness, color }),
                |(on_off, light)| HueLamp { hue, id, on_off, light })
       .await?;
   ```
@@ -319,7 +362,7 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   state and needs no round trip.
 
   ```rust
-  let lamp = client.proxy::<OnOffInterface>(&lamp_id);
+  let lamp = client.proxy::<on_off::Interface>(&lamp_id);
   lamp.set(true).await?;                       // Result<(), CallError>
   ```
 - Watching comes in two layers, the second built on the first, plus an
@@ -328,10 +371,10 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
     anything that wants every transition:
 
     ```rust
-    let mut lamps = client.watch::<OnOffInterface>(Selector::Any).await?;
+    let mut lamps = client.watch::<on_off::Interface>(Selector::Any).await?;
     while let Some(update) = lamps.next().await {
         match update {
-            Update::Snapshot(instances) => ..,   // Vec<(EntityId, Instance<OnOffProperties>)>
+            Update::Snapshot(instances) => ..,   // Vec<(EntityId, Instance<on_off::Properties>)>
             Update::Changed(entity, instance) => ..,
             Update::Removed(entity) => ..,
             Update::Event(entity, event) => ..,  // I::Event
