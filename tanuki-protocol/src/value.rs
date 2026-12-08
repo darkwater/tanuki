@@ -4,20 +4,14 @@
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::fmt;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, MapAccess, SeqAccess, Visitor},
     ser::{SerializeMap, SerializeSeq},
 };
 
-/// Key of the single-entry map that carries bytes in human-readable formats
-/// (JSON): `{"$bytes": "<base64>"}`. Binary formats (MessagePack) use their
-/// native byte type. A literal one-entry map with this key and a string value
-/// is therefore read as bytes in JSON.
-pub const BYTES_TAG: &str = "$bytes";
-
-/// A finite `f64`. NaN and infinities have no JSON representation.
+/// A finite `f64`. NaN and infinities are rejected, so every stored value can be re-encoded
+/// faithfully.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct FiniteF64(f64);
 
@@ -90,11 +84,6 @@ impl Serialize for Value {
             Self::Int(value) => serializer.serialize_i64(*value),
             Self::Float(value) => serializer.serialize_f64(value.get()),
             Self::String(value) => serializer.serialize_str(value),
-            Self::Bytes(bytes) if serializer.is_human_readable() => {
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(BYTES_TAG, &BASE64.encode(bytes))?;
-                map.end()
-            }
             Self::Bytes(bytes) => serializer.serialize_bytes(bytes),
             Self::List(values) => {
                 let mut seq = serializer.serialize_seq(Some(values.len()))?;
@@ -116,14 +105,11 @@ impl Serialize for Value {
 
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let human_readable = deserializer.is_human_readable();
-        deserializer.deserialize_any(ValueVisitor { human_readable })
+        deserializer.deserialize_any(ValueVisitor)
     }
 }
 
-struct ValueVisitor {
-    human_readable: bool,
-}
+struct ValueVisitor;
 
 impl<'de> Visitor<'de> for ValueVisitor {
     type Value = Value;
@@ -192,15 +178,6 @@ impl<'de> Visitor<'de> for ValueVisitor {
         while let Some((key, value)) = map.next_entry::<String, Value>()? {
             entries.insert(key, value);
         }
-        if self.human_readable
-            && entries.len() == 1
-            && let Some(Value::String(encoded)) = entries.get(BYTES_TAG)
-        {
-            return BASE64
-                .decode(encoded)
-                .map(Value::Bytes)
-                .map_err(de::Error::custom);
-        }
         Ok(Value::Map(entries))
     }
 
@@ -212,7 +189,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use alloc::vec;
 
@@ -234,31 +211,6 @@ mod tests {
     }
 
     #[test]
-    fn json_round_trips_every_kind() {
-        let json = serde_json::to_string(&sample()).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), sample());
-    }
-
-    #[test]
-    fn json_keeps_integers_and_whole_floats_apart() {
-        let json = serde_json::to_string(&sample()).unwrap();
-        assert!(json.contains("\"level\":72,"), "{json}");
-        assert!(json.contains("\"whole_float\":1.0"), "{json}");
-    }
-
-    #[test]
-    fn json_carries_bytes_as_tagged_base64() {
-        let json = serde_json::to_string(&Value::Bytes(vec![0, 1, 254, 255])).unwrap();
-        assert_eq!(json, r#"{"$bytes":"AAH+/w=="}"#);
-    }
-
-    #[test]
-    fn json_rejects_out_of_range_integers() {
-        assert!(serde_json::from_str::<Value>("18446744073709551615").is_err());
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
     fn messagepack_round_trips_every_kind_with_native_bytes() {
         let bytes = rmp_serde::to_vec(&sample()).unwrap();
         assert_eq!(rmp_serde::from_slice::<Value>(&bytes).unwrap(), sample());
@@ -267,10 +219,31 @@ mod tests {
         assert_eq!(encoded, [0xc4, 1, 7], "bin 8 with one byte");
     }
 
-    #[cfg(feature = "std")]
     #[test]
-    fn messagepack_does_not_interpret_the_bytes_tag() {
-        let map: Value = [(BYTES_TAG, Value::from("AA=="))].into_iter().collect();
+    fn messagepack_keeps_integers_and_whole_floats_apart() {
+        let encoded = rmp_serde::to_vec(&Value::Int(1)).unwrap();
+        assert_eq!(encoded, [0x01]);
+        let encoded = rmp_serde::to_vec(&Value::Float(FiniteF64::new(1.0).unwrap())).unwrap();
+        assert_eq!(encoded[0], 0xcb, "float 64");
+    }
+
+    #[test]
+    fn messagepack_rejects_out_of_range_integers() {
+        let bytes = rmp_serde::to_vec(&u64::MAX).unwrap();
+        assert!(rmp_serde::from_slice::<Value>(&bytes).is_err());
+    }
+
+    #[test]
+    fn messagepack_rejects_nonfinite_floats() {
+        for float in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let bytes = rmp_serde::to_vec(&float).unwrap();
+            assert!(rmp_serde::from_slice::<Value>(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn a_map_with_a_dollar_key_is_just_a_map() {
+        let map: Value = [("$bytes", Value::from("AA=="))].into_iter().collect();
         let bytes = rmp_serde::to_vec(&map).unwrap();
         assert_eq!(rmp_serde::from_slice::<Value>(&bytes).unwrap(), map);
     }

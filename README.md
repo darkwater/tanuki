@@ -18,7 +18,7 @@ the decisions so far.
 ## Layout
 
 - `tanuki-protocol/` — wire messages, names, values and codecs
-  (`no_std` + `alloc`; MessagePack needs `std`)
+  (`no_std` + `alloc`; the MessagePack codec needs `std`)
 - `tanuki/` — server: a synchronous core plus its owning task and the
   WebSocket layer
 
@@ -31,10 +31,13 @@ interface crate are designed but not built yet.
 cargo run -p tanuki        # listens on 127.0.0.1:5167; set TANUKI_LISTEN to change
 ```
 
-Connect a WebSocket to `/ws`. The first frame is the handshake; a text frame
-selects JSON and a binary frame MessagePack for everything the server sends:
+Connect a WebSocket to `/ws`. Clients speak MessagePack in binary frames,
+one message per frame; a text frame closes the connection with code 1003. The
+first frame is the handshake. The messages below are shown in JSON-like
+notation for the MessagePack maps they are (bytes are MessagePack `bin`,
+which JSON can't show):
 
-```json
+```
 {"hello": {"client": "desk script"}}
 {"subscribe": {"request": 1, "subscription": 1, "query": {}}}
 {"provide": {"request": 2, "key": {"entity": "desk", "interface": "tanuki.on_off"}, "properties": {"on": true}}}

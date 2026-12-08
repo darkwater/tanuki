@@ -1,14 +1,15 @@
 //! Tanuki's wire protocol: names, values, interface instances, queries and
-//! messages, plus JSON and MessagePack codecs.
+//! messages, plus the MessagePack codec.
 //!
 //! `no_std` + `alloc` without the default `std` feature, for embedded clients.
-//! MessagePack needs `std` for now.
+//! The codec needs `std` for now (`rmp-serde`), so the `no_std` build has none.
 #![no_std]
 
 extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+#[cfg(feature = "std")]
 mod codec;
 mod error;
 mod ids;
@@ -19,6 +20,7 @@ mod payload;
 mod query;
 mod value;
 
+#[cfg(feature = "std")]
 pub use codec::*;
 pub use error::*;
 pub use ids::*;

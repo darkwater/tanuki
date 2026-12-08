@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn deserializing_validates() {
-        let error = serde_json::from_str::<EntityId>("\"Bad\"").unwrap_err();
+        let error = crate::from_value::<EntityId>(&crate::Value::from("Bad")).unwrap_err();
         assert!(error.to_string().contains("invalid character"), "{error}");
     }
 }

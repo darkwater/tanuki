@@ -52,6 +52,7 @@ mod tests {
     use alloc::vec;
 
     use super::*;
+    use crate::{Value, from_value};
 
     fn key(entity: &str, interface: &str) -> InstanceKey {
         InstanceKey {
@@ -73,10 +74,16 @@ mod tests {
 
     #[test]
     fn omitted_fields_select_anything() {
+        let selector: Value = [("equals", Value::from("tanuki.light"))]
+            .into_iter()
+            .collect();
         let query: Query =
-            serde_json::from_str(r#"{"interface":{"equals":"tanuki.light"}}"#).unwrap();
+            from_value(&[("interface", selector)].into_iter().collect::<Value>()).unwrap();
         assert_eq!(query.entity, Selector::Any);
         assert!(query.matches(&key("lamp", "tanuki.light")));
-        assert_eq!(serde_json::from_str::<Query>("{}").unwrap(), Query::ALL);
+        assert_eq!(
+            from_value::<Query>(&Value::Map(Default::default())).unwrap(),
+            Query::ALL
+        );
     }
 }

@@ -1,6 +1,5 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
-use serde_json::json;
 use tanuki_protocol::*;
 
 fn key() -> InstanceKey {
@@ -10,34 +9,57 @@ fn key() -> InstanceKey {
     }
 }
 
-fn to_json<T: serde::Serialize>(message: &T) -> serde_json::Value {
-    serde_json::from_str(&encode_json(message).unwrap()).unwrap()
+fn map<const N: usize>(entries: [(&str, Value); N]) -> Value {
+    Value::Map(BTreeMap::from(entries.map(|(k, v)| (k.to_owned(), v))))
 }
 
+fn key_value() -> Value {
+    map([
+        ("entity", "living_room.ceiling_lamp".into()),
+        ("interface", "tanuki.on_off".into()),
+    ])
+}
+
+/// `to_value` shows exactly the MessagePack shape of a message.
 #[test]
-fn client_messages_are_externally_tagged_json() {
+fn client_messages_are_externally_tagged_maps() {
     let provide = ClientMessage::Provide {
         request: RequestId(1),
         key: key(),
         properties: [("on", Value::Bool(true))].into_iter().collect(),
     };
     assert_eq!(
-        to_json(&provide),
-        json!({"provide": {
-            "request": 1,
-            "key": {"entity": "living_room.ceiling_lamp", "interface": "tanuki.on_off"},
-            "properties": {"on": true},
-        }})
+        to_value(&provide).unwrap(),
+        map([(
+            "provide",
+            map([
+                ("request", 1.into()),
+                ("key", key_value()),
+                ("properties", map([("on", true.into())])),
+            ])
+        )])
     );
 }
 
 #[test]
-fn hand_written_json_decodes() {
-    let call: ClientMessage = decode_json(
-        r#"{"call": {"request": 7, "key": {"entity": "desk", "interface": "tanuki.on_off"},
-            "method": "set", "args": {"on": false}, "timeout_ms": 1500}}"#,
-    )
-    .unwrap();
+fn hand_built_messages_decode() {
+    let call_value = map([(
+        "call",
+        map([
+            ("request", 7.into()),
+            (
+                "key",
+                map([
+                    ("entity", "desk".into()),
+                    ("interface", "tanuki.on_off".into()),
+                ]),
+            ),
+            ("method", "set".into()),
+            ("args", map([("on", false.into())])),
+            ("timeout_ms", 1500.into()),
+        ]),
+    )]);
+    let call: ClientMessage = from_value(&call_value).unwrap();
     let ClientMessage::Call {
         timeout, method, ..
     } = call
@@ -47,14 +69,18 @@ fn hand_written_json_decodes() {
     assert_eq!(timeout, Some(Duration::from_millis(1500)));
     assert_eq!(method.as_str(), "set");
 
-    let subscribe: ClientMessage =
-        decode_json(r#"{"subscribe": {"request": 2, "subscription": 1}}"#).unwrap();
+    let subscribe: ClientMessage = from_value(&map([(
+        "subscribe",
+        map([("request", 2.into()), ("subscription", 1.into())]),
+    )]))
+    .unwrap();
     assert!(matches!(
         subscribe,
         ClientMessage::Subscribe { query, .. } if query == Query::ALL
     ));
 
-    let hello: Handshake = decode_json(r#"{"hello": {"client": "phone"}}"#).unwrap();
+    let hello: Handshake =
+        from_value(&map([("hello", map([("client", "phone".into())]))])).unwrap();
     assert_eq!(
         hello,
         Handshake::Hello {
@@ -64,14 +90,20 @@ fn hand_written_json_decodes() {
 }
 
 #[test]
-fn results_and_errors_have_readable_json() {
+fn results_and_errors_have_the_expected_shape() {
     let done = ServerMessage::Done {
         request: RequestId(3),
         result: Err(OpError::NotProvider),
     };
     assert_eq!(
-        to_json(&done),
-        json!({"done": {"request": 3, "result": {"Err": "not_provider"}}})
+        to_value(&done).unwrap(),
+        map([(
+            "done",
+            map([
+                ("request", 3.into()),
+                ("result", map([("Err", "not_provider".into())])),
+            ])
+        )])
     );
 
     let reply = ServerMessage::Reply {
@@ -79,8 +111,20 @@ fn results_and_errors_have_readable_json() {
         result: Err(CallError::InvalidArguments("missing field `on`".into())),
     };
     assert_eq!(
-        to_json(&reply),
-        json!({"reply": {"request": 4, "result": {"Err": {"invalid_arguments": "missing field `on`"}}}})
+        to_value(&reply).unwrap(),
+        map([(
+            "reply",
+            map([
+                ("request", 4.into()),
+                (
+                    "result",
+                    map([(
+                        "Err",
+                        map([("invalid_arguments", "missing field `on`".into())])
+                    )])
+                ),
+            ])
+        )])
     );
 }
 
@@ -105,11 +149,6 @@ fn messagepack_keeps_bytes_nested_in_messages() {
     };
     let bytes = encode_messagepack(&change).unwrap();
     assert_eq!(decode_messagepack::<ServerMessage>(&bytes).unwrap(), change);
-    // And JSON carries the same value with tagged base64.
-    assert_eq!(
-        decode_json::<ServerMessage>(&encode_json(&change).unwrap()).unwrap(),
-        change
-    );
 }
 
 #[test]

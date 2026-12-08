@@ -5,22 +5,18 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::cell::Cell;
 
 use serde::ser::{self, Serialize};
 
 use super::PayloadError;
 use crate::{FiniteF64, Value};
 
-/// Serializes into a [`Value`]. `u8_seen` is set only for the direct element
-/// of a sequence, so the sequence can tell `Vec<u8>` from other lists.
-pub(super) struct ValueSerializer<'a> {
-    u8_seen: Option<&'a Cell<bool>>,
-}
+/// Serializes into a [`Value`]. Not human-readable, like `rmp_serde`.
+pub(super) struct ValueSerializer;
 
-impl ValueSerializer<'static> {
+impl ValueSerializer {
     pub(super) const fn root() -> Self {
-        Self { u8_seen: None }
+        Self
     }
 }
 
@@ -28,10 +24,10 @@ fn convert<T: Serialize + ?Sized>(value: &T) -> Result<Value, PayloadError> {
     value.serialize(ValueSerializer::root())
 }
 
-impl<'a> ser::Serializer for ValueSerializer<'a> {
+impl ser::Serializer for ValueSerializer {
     type Ok = Value;
     type Error = PayloadError;
-    type SerializeSeq = SeqSerializer;
+    type SerializeSeq = ListSerializer;
     type SerializeTuple = ListSerializer;
     type SerializeTupleStruct = ListSerializer;
     type SerializeTupleVariant = VariantSerializer<ListSerializer>;
@@ -64,9 +60,6 @@ impl<'a> ser::Serializer for ValueSerializer<'a> {
             .map_err(|_| PayloadError::IntegerOverflow)
     }
     fn serialize_u8(self, v: u8) -> Result<Value, PayloadError> {
-        if let Some(seen) = self.u8_seen {
-            seen.set(true);
-        }
         Ok(Value::Int(v.into()))
     }
     fn serialize_u16(self, v: u16) -> Result<Value, PayloadError> {
@@ -103,8 +96,7 @@ impl<'a> ser::Serializer for ValueSerializer<'a> {
     fn serialize_none(self) -> Result<Value, PayloadError> {
         Ok(Value::Null)
     }
-    // Wrappers are transparent but never count as a direct `u8`, so neither
-    // `Vec<Option<u8>>` nor a newtype list becomes bytes.
+    // Wrappers are transparent.
     fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<Value, PayloadError> {
         convert(value)
     }
@@ -141,11 +133,8 @@ impl<'a> ser::Serializer for ValueSerializer<'a> {
             convert(value)?,
         )])))
     }
-    fn serialize_seq(self, len: Option<usize>) -> Result<SeqSerializer, PayloadError> {
-        Ok(SeqSerializer {
-            items: Vec::with_capacity(len.unwrap_or(0)),
-            all_u8: true,
-        })
+    fn serialize_seq(self, len: Option<usize>) -> Result<ListSerializer, PayloadError> {
+        Ok(ListSerializer(Vec::with_capacity(len.unwrap_or(0))))
     }
     fn serialize_tuple(self, len: usize) -> Result<ListSerializer, PayloadError> {
         Ok(ListSerializer(Vec::with_capacity(len)))
@@ -193,43 +182,18 @@ impl<'a> ser::Serializer for ValueSerializer<'a> {
     }
 }
 
-/// A variable-length sequence: bytes when every element was a `u8`.
-pub(super) struct SeqSerializer {
-    items: Vec<Value>,
-    all_u8: bool,
-}
-
-impl ser::SerializeSeq for SeqSerializer {
+impl ser::SerializeSeq for ListSerializer {
     type Ok = Value;
     type Error = PayloadError;
     fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), PayloadError> {
-        let seen = Cell::new(false);
-        let value = value.serialize(ValueSerializer {
-            u8_seen: Some(&seen),
-        })?;
-        self.all_u8 &= seen.get();
-        self.items.push(value);
-        Ok(())
+        self.push(value)
     }
     fn end(self) -> Result<Value, PayloadError> {
-        if self.all_u8 && !self.items.is_empty() {
-            let bytes = self
-                .items
-                .iter()
-                .map(|item| match item {
-                    Value::Int(n) => u8::try_from(*n).ok(),
-                    _ => None,
-                })
-                .collect::<Option<Vec<u8>>>();
-            if let Some(bytes) = bytes {
-                return Ok(Value::Bytes(bytes));
-            }
-        }
-        Ok(Value::List(self.items))
+        Ok(Value::List(self.0))
     }
 }
 
-/// Tuples and fixed-size arrays: always a list.
+/// Sequences, tuples and fixed-size arrays: always a list.
 pub(super) struct ListSerializer(Vec<Value>);
 
 impl ListSerializer {

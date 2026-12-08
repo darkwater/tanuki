@@ -1,5 +1,5 @@
-//! WebSocket connections: handshake, codec selection, and the pumps between a
-//! socket and the core's task.
+//! WebSocket connections: handshake and the pumps between a socket and the
+//! core's task. Everything is MessagePack in binary frames.
 
 use std::{future::pending, time::Duration};
 
@@ -14,8 +14,8 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use tanuki_protocol::{
-    ClientMessage, ClientName, CodecError, Handshake, ServerMessage, SessionId, decode_json,
-    decode_messagepack, encode_json, encode_messagepack,
+    ClientMessage, ClientName, CodecError, Handshake, ServerMessage, SessionId, decode_messagepack,
+    encode_messagepack,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -30,6 +30,8 @@ pub const PATH: &str = "/ws";
 
 /// Close code: the peer broke the protocol.
 const POLICY_VIOLATION: u16 = 1008;
+/// Close code: the peer sent a text frame; only binary frames are accepted.
+const UNSUPPORTED_DATA: u16 = 1003;
 /// Close code: a frame's payload couldn't be decoded.
 const INVALID_PAYLOAD: u16 = 1007;
 /// Close code: the server is dropping the connection.
@@ -77,30 +79,14 @@ async fn upgrade(State(state): State<AppState>, socket: WebSocketUpgrade) -> Res
     socket.on_upgrade(move |socket| connection(socket, state))
 }
 
-/// What the handshake frame's type chose for everything the server sends.
-#[derive(Clone, Copy, Debug)]
-enum Codec {
-    Json,
-    MessagePack,
-}
-
-impl Codec {
-    fn encode(self, message: &ServerMessage) -> Result<Message, CodecError> {
-        Ok(match self {
-            Self::Json => Message::Text(encode_json(message)?.into()),
-            Self::MessagePack => Message::Binary(encode_messagepack(message)?.into()),
-        })
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 enum HandshakeError {
     #[error("no handshake within the time limit")]
     Timeout,
     #[error("connection ended before the handshake")]
     Closed,
-    #[error("the handshake must be a text or binary frame")]
-    NotData,
+    #[error("the handshake must be a binary frame")]
+    TextFrame,
     #[error("bad handshake: {0}")]
     Decode(#[from] CodecError),
 }
@@ -109,7 +95,8 @@ impl HandshakeError {
     fn close_code(&self) -> u16 {
         match self {
             Self::Decode(_) => INVALID_PAYLOAD,
-            Self::Timeout | Self::Closed | Self::NotData => POLICY_VIOLATION,
+            Self::TextFrame => UNSUPPORTED_DATA,
+            Self::Timeout | Self::Closed => POLICY_VIOLATION,
         }
     }
 }
@@ -132,34 +119,28 @@ fn close_message(code: u16, reason: &str) -> Message {
     }))
 }
 
-async fn handshake(
-    socket: &mut WebSocket,
-    limit: Duration,
-) -> Result<(ClientName, Codec), HandshakeError> {
+async fn handshake(socket: &mut WebSocket, limit: Duration) -> Result<ClientName, HandshakeError> {
     let first = timeout(limit, async {
         loop {
             match socket.recv().await {
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(message)) => return Ok(message),
-                Some(Err(_)) | None => return Err(HandshakeError::Closed),
+                Some(Ok(Message::Binary(bytes))) => return Ok(bytes),
+                Some(Ok(Message::Text(_))) => return Err(HandshakeError::TextFrame),
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                    return Err(HandshakeError::Closed);
+                }
             }
         }
     })
     .await
     .map_err(|_| HandshakeError::Timeout)??;
-    let (handshake, codec) = match first {
-        Message::Text(text) => (decode_json::<Handshake>(&text)?, Codec::Json),
-        Message::Binary(bytes) => (decode_messagepack::<Handshake>(&bytes)?, Codec::MessagePack),
-        Message::Close(_) => return Err(HandshakeError::Closed),
-        Message::Ping(_) | Message::Pong(_) => return Err(HandshakeError::NotData),
-    };
-    let Handshake::Hello { client } = handshake;
-    Ok((client, codec))
+    let Handshake::Hello { client } = decode_messagepack::<Handshake>(&first)?;
+    Ok(client)
 }
 
 async fn connection(mut socket: WebSocket, state: AppState) {
     let AppState { core, config } = state;
-    let (client, codec) = match handshake(&mut socket, config.handshake_timeout).await {
+    let client = match handshake(&mut socket, config.handshake_timeout).await {
         Ok(accepted) => accepted,
         Err(error) => {
             warn!(%error, "handshake failed; closing the connection");
@@ -178,14 +159,13 @@ async fn connection(mut socket: WebSocket, state: AppState) {
             .await;
         return;
     };
-    info!(%session, %client, ?codec, "connection opened");
+    info!(%session, %client, "connection opened");
 
     let (sink, mut stream) = socket.split();
     let (close_request, close_requested) = oneshot::channel();
     let writer = tokio::spawn(write_loop(
         sink,
         inbox,
-        codec,
         config.ping_interval,
         close_requested,
     ));
@@ -234,7 +214,12 @@ async fn read_loop(
             Ok(Some(Ok(frame))) => frame,
         };
         let decoded = match frame {
-            Message::Text(text) => decode_json::<ClientMessage>(&text),
+            Message::Text(_) => {
+                return Some(CloseRequest {
+                    code: UNSUPPORTED_DATA,
+                    reason: "text frames are not supported; use binary MessagePack".into(),
+                });
+            }
             Message::Binary(bytes) => decode_messagepack::<ClientMessage>(&bytes),
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Close(_) => {
@@ -261,7 +246,6 @@ async fn read_loop(
 async fn write_loop(
     mut sink: SplitSink<WebSocket, Message>,
     mut outbox: mpsc::Receiver<ServerMessage>,
-    codec: Codec,
     ping_interval: Duration,
     close_requested: oneshot::Receiver<CloseRequest>,
 ) {
@@ -289,8 +273,8 @@ async fn write_loop(
                 }
             },
             message = outbox.recv() => match message {
-                Some(message) => match codec.encode(&message) {
-                    Ok(frame) => frame,
+                Some(message) => match encode_messagepack(&message) {
+                    Ok(bytes) => Message::Binary(bytes.into()),
                     Err(error) => {
                         warn!(%error, "couldn't encode a server message; dropping it");
                         continue;

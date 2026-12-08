@@ -6,8 +6,8 @@ use futures_util::{SinkExt, StreamExt};
 use tanuki::ws::Config;
 use tanuki_protocol::{
     CallError, CallId, Change, ClientMessage, Handshake, Instance, InstanceKey, Provider, Query,
-    RequestId, ServerMessage, SessionId, SubscriptionId, Value, decode_json, decode_messagepack,
-    encode_json, encode_messagepack,
+    RequestId, ServerMessage, SessionId, SubscriptionId, Value, decode_messagepack,
+    encode_messagepack,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
@@ -21,36 +21,36 @@ async fn start(config: Config) -> SocketAddr {
     address
 }
 
-#[derive(Clone, Copy)]
-enum Codec {
-    Json,
-    MessagePack,
-}
-
 struct TestClient {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
-    codec: Codec,
     session: SessionId,
-    /// The text of the last JSON frame received.
-    last_text: String,
 }
 
 async fn open(address: SocketAddr) -> WebSocketStream<MaybeTlsStream<TcpStream>> {
     connect_async(format!("ws://{address}/ws")).await.unwrap().0
 }
 
+/// A connection that hasn't handshaken.
+async fn raw_client(address: SocketAddr) -> TestClient {
+    TestClient {
+        socket: open(address).await,
+        session: SessionId(0),
+    }
+}
+
 impl TestClient {
-    async fn connect(address: SocketAddr, name: &str, codec: Codec) -> Self {
+    async fn connect(address: SocketAddr, name: &str) -> Self {
         let mut socket = open(address).await;
         let hello = Handshake::Hello {
             client: name.parse().unwrap(),
         };
-        socket.send(frame(codec, &hello)).await.unwrap();
+        socket
+            .send(Message::Binary(encode_messagepack(&hello).unwrap().into()))
+            .await
+            .unwrap();
         let mut client = Self {
             socket,
-            codec,
             session: SessionId(0),
-            last_text: String::new(),
         };
         let ServerMessage::Welcome { session } = client.recv().await else {
             panic!("expected Welcome");
@@ -60,7 +60,11 @@ impl TestClient {
     }
 
     async fn send(&mut self, message: ClientMessage) {
-        self.socket.send(frame(self.codec, &message)).await.unwrap();
+        let bytes = encode_messagepack(&message).unwrap();
+        self.socket
+            .send(Message::Binary(bytes.into()))
+            .await
+            .unwrap();
     }
 
     async fn recv(&mut self) -> ServerMessage {
@@ -70,16 +74,10 @@ impl TestClient {
                 .expect("timed out waiting for a message")
                 .expect("connection ended")
                 .expect("socket error");
-            match (frame, self.codec) {
-                (Message::Text(text), Codec::Json) => {
-                    self.last_text = text.to_string();
-                    return decode_json(&text).unwrap();
-                }
-                (Message::Binary(bytes), Codec::MessagePack) => {
-                    return decode_messagepack(&bytes).unwrap();
-                }
-                (Message::Ping(_) | Message::Pong(_), _) => {}
-                (other, _) => panic!("unexpected frame {other:?}"),
+            match frame {
+                Message::Binary(bytes) => return decode_messagepack(&bytes).unwrap(),
+                Message::Ping(_) | Message::Pong(_) => {}
+                other => panic!("unexpected frame {other:?}"),
             }
         }
     }
@@ -143,13 +141,6 @@ impl TestClient {
     }
 }
 
-fn frame<T: serde::Serialize>(codec: Codec, message: &T) -> Message {
-    match codec {
-        Codec::Json => Message::Text(encode_json(message).unwrap().into()),
-        Codec::MessagePack => Message::Binary(encode_messagepack(message).unwrap().into()),
-    }
-}
-
 fn lamp() -> InstanceKey {
     InstanceKey {
         entity: "living_room.ceiling_lamp".parse().unwrap(),
@@ -179,10 +170,10 @@ async fn expect_invoke(provider: &mut TestClient) -> CallId {
 }
 
 #[tokio::test]
-async fn a_watcher_sees_the_snapshot_and_then_the_providers_updates_over_json() {
+async fn a_watcher_sees_the_snapshot_and_then_the_providers_updates_() {
     let address = start(Config::default()).await;
-    let mut provider = TestClient::connect(address, "provider", Codec::Json).await;
-    let mut watcher = TestClient::connect(address, "watcher", Codec::Json).await;
+    let mut provider = TestClient::connect(address, "provider").await;
+    let mut watcher = TestClient::connect(address, "watcher").await;
     provider.provide(1, &lamp(), on(false)).await;
 
     let snapshot = watcher.watch(1).await;
@@ -210,8 +201,8 @@ async fn a_watcher_sees_the_snapshot_and_then_the_providers_updates_over_json() 
 #[tokio::test]
 async fn a_method_call_goes_to_the_provider_and_its_return_value_comes_back_to_the_caller() {
     let address = start(Config::default()).await;
-    let mut provider = TestClient::connect(address, "provider", Codec::Json).await;
-    let mut caller = TestClient::connect(address, "caller", Codec::Json).await;
+    let mut provider = TestClient::connect(address, "provider").await;
+    let mut caller = TestClient::connect(address, "caller").await;
     provider.provide(1, &lamp(), on(true)).await;
 
     caller.send(call(5, None)).await;
@@ -246,9 +237,9 @@ async fn a_method_call_goes_to_the_provider_and_its_return_value_comes_back_to_t
 #[tokio::test]
 async fn when_a_provider_disconnects_its_instances_go_offline_and_pending_calls_fail() {
     let address = start(Config::default()).await;
-    let mut provider = TestClient::connect(address, "provider", Codec::Json).await;
-    let mut watcher = TestClient::connect(address, "watcher", Codec::Json).await;
-    let mut caller = TestClient::connect(address, "caller", Codec::Json).await;
+    let mut provider = TestClient::connect(address, "provider").await;
+    let mut watcher = TestClient::connect(address, "watcher").await;
+    let mut caller = TestClient::connect(address, "caller").await;
     provider.provide(1, &lamp(), on(true)).await;
     watcher.watch(1).await;
 
@@ -270,8 +261,8 @@ async fn when_a_provider_disconnects_its_instances_go_offline_and_pending_calls_
 #[tokio::test]
 async fn a_call_the_provider_ignores_times_out() {
     let address = start(Config::default()).await;
-    let mut provider = TestClient::connect(address, "provider", Codec::Json).await;
-    let mut caller = TestClient::connect(address, "caller", Codec::Json).await;
+    let mut provider = TestClient::connect(address, "provider").await;
+    let mut caller = TestClient::connect(address, "caller").await;
     provider.provide(1, &lamp(), on(true)).await;
 
     caller.send(call(3, Some(Duration::from_millis(100)))).await;
@@ -286,10 +277,10 @@ async fn a_call_the_provider_ignores_times_out() {
 }
 
 #[tokio::test]
-async fn bytes_provided_over_messagepack_arrive_identically_at_a_json_watcher() {
+async fn bytes_survive_from_provider_to_subscriber() {
     let address = start(Config::default()).await;
-    let mut provider = TestClient::connect(address, "provider", Codec::MessagePack).await;
-    let mut watcher = TestClient::connect(address, "watcher", Codec::Json).await;
+    let mut provider = TestClient::connect(address, "provider").await;
+    let mut watcher = TestClient::connect(address, "watcher").await;
     watcher.watch(1).await;
 
     let properties: Value = [("blob", Value::Bytes(vec![0, 1, 2, 254, 255]))]
@@ -301,18 +292,13 @@ async fn bytes_provided_over_messagepack_arrive_identically_at_a_json_watcher() 
         watcher.expect_instance_change().await.properties,
         properties
     );
-    assert!(
-        watcher.last_text.contains("\"$bytes\""),
-        "raw JSON was {}",
-        watcher.last_text
-    );
 }
 
 #[tokio::test]
 async fn a_second_provider_of_the_same_instance_revokes_the_first() {
     let address = start(Config::default()).await;
-    let mut first = TestClient::connect(address, "first", Codec::Json).await;
-    let mut second = TestClient::connect(address, "second", Codec::Json).await;
+    let mut first = TestClient::connect(address, "first").await;
+    let mut second = TestClient::connect(address, "second").await;
     first.provide(1, &lamp(), on(false)).await;
     second.provide(1, &lamp(), on(true)).await;
 
@@ -328,14 +314,14 @@ async fn a_second_provider_of_the_same_instance_revokes_the_first() {
 #[tokio::test]
 async fn a_malformed_frame_closes_the_connection_and_takes_its_instances_offline() {
     let address = start(Config::default()).await;
-    let mut provider = TestClient::connect(address, "provider", Codec::Json).await;
-    let mut watcher = TestClient::connect(address, "watcher", Codec::Json).await;
+    let mut provider = TestClient::connect(address, "provider").await;
+    let mut watcher = TestClient::connect(address, "watcher").await;
     provider.provide(1, &lamp(), on(true)).await;
     watcher.watch(1).await;
 
     provider
         .socket
-        .send(Message::Text("{\"nonsense\": true}".into()))
+        .send(Message::Binary(vec![0xc1, 0xff].into()))
         .await
         .unwrap();
     let code = provider.expect_closed().await;
@@ -351,32 +337,52 @@ async fn a_malformed_frame_closes_the_connection_and_takes_its_instances_offline
 #[tokio::test]
 async fn a_first_frame_that_is_not_a_hello_closes_the_connection_without_a_welcome() {
     let address = start(Config::default()).await;
+    let unsubscribe = ClientMessage::Unsubscribe {
+        request: RequestId(1),
+        subscription: SubscriptionId(1),
+    };
     for first in [
-        Message::Text("garbage".into()),
         Message::Binary(vec![0xc1, 0xff].into()),
-        Message::Text(
-            encode_json(&ClientMessage::Unsubscribe {
-                request: RequestId(1),
-                subscription: SubscriptionId(1),
-            })
-            .unwrap()
-            .into(),
-        ),
+        Message::Binary(encode_messagepack(&unsubscribe).unwrap().into()),
     ] {
-        let mut socket = open(address).await;
-        socket.send(first).await.unwrap();
-        let mut client = TestClient {
-            socket,
-            codec: Codec::Json,
-            session: SessionId(0),
-            last_text: String::new(),
-        };
+        let mut client = raw_client(address).await;
+        client.socket.send(first).await.unwrap();
         let code = client.expect_closed().await;
         assert!(
             code.is_none() || code == Some(1007),
             "close code was {code:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_text_handshake_is_closed_as_unsupported_data() {
+    let address = start(Config::default()).await;
+    let mut client = raw_client(address).await;
+    client
+        .socket
+        .send(Message::Text(r#"{"hello": {"client": "x"}}"#.into()))
+        .await
+        .unwrap();
+    assert_eq!(client.expect_closed().await, Some(1003));
+}
+
+#[tokio::test]
+async fn a_text_frame_during_the_session_is_closed_as_unsupported_data() {
+    let address = start(Config::default()).await;
+    let mut provider = TestClient::connect(address, "provider").await;
+    let mut watcher = TestClient::connect(address, "watcher").await;
+    provider.provide(1, &lamp(), on(true)).await;
+    watcher.watch(1).await;
+
+    provider
+        .socket
+        .send(Message::Text("{}".into()))
+        .await
+        .unwrap();
+    assert_eq!(provider.expect_closed().await, Some(1003));
+    let instance = watcher.expect_instance_change().await;
+    assert!(matches!(instance.provider, Provider::Offline { .. }));
 }
 
 #[tokio::test]
@@ -387,9 +393,9 @@ async fn a_peer_that_goes_silent_is_dropped_and_its_instances_go_offline() {
         peer_silence: Duration::from_millis(300),
     })
     .await;
-    let mut watcher = TestClient::connect(address, "watcher", Codec::Json).await;
+    let mut watcher = TestClient::connect(address, "watcher").await;
     watcher.watch(1).await;
-    let mut provider = TestClient::connect(address, "provider", Codec::Json).await;
+    let mut provider = TestClient::connect(address, "provider").await;
     provider.provide(1, &lamp(), on(true)).await;
     let online = watcher.expect_instance_change().await;
     assert!(matches!(online.provider, Provider::Online { .. }));

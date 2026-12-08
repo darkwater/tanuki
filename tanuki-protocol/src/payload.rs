@@ -1,10 +1,9 @@
 //! Conversion between Serde types and [`Value`].
 //!
-//! Both directions report themselves as *not* human-readable, so a [`Value`]
-//! nested in a Serde type keeps its exact shape; the tagged JSON form
-//! (`{"$bytes": ...}`) is used only by human-readable formats such as JSON.
-//! Sequences whose elements are all `u8` become [`Value::Bytes`]; fixed-size
-//! arrays and tuples (`[u8; 3]`, `(u8, u8)`) stay lists.
+//! The result is exactly what `rmp_serde` would encode: both directions report
+//! themselves as *not* human-readable, and [`Value::Bytes`] comes only from
+//! `serialize_bytes` (e.g. `serde_bytes`). Every sequence, `Vec<u8>` included,
+//! is a list.
 mod de;
 mod ser;
 

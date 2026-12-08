@@ -5,14 +5,24 @@ use tanuki_protocol::*;
 
 /// Serializes a `Vec<u8>` through `serialize_bytes`, like `serde_bytes`.
 mod bytes_field {
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserializer, Serializer, de};
 
     pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_bytes(bytes)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        Vec::<u8>::deserialize(deserializer)
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = Vec<u8>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("bytes")
+            }
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Vec<u8>, E> {
+                Ok(v.to_vec())
+            }
+        }
+        deserializer.deserialize_bytes(Visitor)
     }
 }
 
@@ -137,8 +147,7 @@ fn value_is_an_ordinary_serde_type_and_converts_exactly() {
     assert_eq!(to_value(&value).unwrap(), value);
     assert_eq!(from_value::<Value>(&value).unwrap(), value);
 
-    // Inside a user type the Value keeps its exact shape: bytes stay bytes
-    // rather than becoming a literal {"$bytes": ...} map.
+    // Inside a user type the Value keeps its exact shape.
     let reading = Reading {
         level: 70,
         extra: Value::Bytes(vec![1, 2]),
@@ -155,7 +164,7 @@ fn value_is_an_ordinary_serde_type_and_converts_exactly() {
 }
 
 #[test]
-fn converted_values_survive_json_and_messagepack_messages() {
+fn converted_values_survive_messagepack_messages() {
     let reading = Reading {
         level: 70,
         extra: sample(),
@@ -170,54 +179,46 @@ fn converted_values_survive_json_and_messagepack_messages() {
         properties: [("reading", value.clone())].into_iter().collect(),
     };
 
-    let json: ClientMessage = decode_json(&encode_json(&message).unwrap()).unwrap();
-    let packed: ClientMessage = decode_messagepack(&encode_messagepack(&message).unwrap()).unwrap();
-    for decoded in [json, packed] {
-        let ClientMessage::Provide { properties, .. } = decoded else {
-            panic!("variant changed on the wire")
-        };
-        let Value::Map(mut properties) = properties else {
-            panic!("properties must be a map")
-        };
-        let received = properties.remove("reading").unwrap();
-        assert_eq!(received, value);
-        assert_eq!(from_value::<Reading>(&received).unwrap(), reading);
-    }
+    let decoded: ClientMessage =
+        decode_messagepack(&encode_messagepack(&message).unwrap()).unwrap();
+    let ClientMessage::Provide { properties, .. } = decoded else {
+        panic!("variant changed on the wire")
+    };
+    let Value::Map(mut properties) = properties else {
+        panic!("properties must be a map")
+    };
+    let received = properties.remove("reading").unwrap();
+    assert_eq!(received, value);
+    assert_eq!(from_value::<Reading>(&received).unwrap(), reading);
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 struct Shapes {
     blob: Vec<u8>,
     rgb: [u8; 3],
-    wide: Vec<u16>,
-    empty: Vec<u8>,
+    #[serde(with = "bytes_field")]
+    packed: Vec<u8>,
 }
 
 #[test]
-fn u8_sequences_are_bytes_but_fixed_arrays_and_other_lists_are_lists() {
+fn sequences_are_lists_and_only_serialize_bytes_makes_bytes() {
     let shapes = Shapes {
         blob: vec![0, 1, 255],
         rgb: [255, 0, 0],
-        wide: vec![1, 2],
-        empty: vec![],
+        packed: vec![9, 8],
     };
     let value = to_value(&shapes).unwrap();
     let Value::Map(fields) = &value else {
         panic!("a struct is a map")
     };
-    assert_eq!(fields["blob"], Value::Bytes(vec![0, 1, 255]));
     let list = |items: &[i64]| Value::List(items.iter().copied().map(Value::Int).collect());
+    assert_eq!(fields["blob"], list(&[0, 1, 255]));
     assert_eq!(fields["rgb"], list(&[255, 0, 0]));
-    assert_eq!(fields["wide"], list(&[1, 2]));
-    // No elements: nothing says these were bytes.
-    assert_eq!(fields["empty"], Value::List(vec![]));
+    assert_eq!(fields["packed"], Value::Bytes(vec![9, 8]));
+    assert_eq!(to_value(&Vec::<u8>::new()).unwrap(), Value::List(vec![]));
     assert_eq!(from_value::<Shapes>(&value).unwrap(), shapes);
 
-    // Wrappers never count as a direct u8.
-    assert_eq!(to_value(&vec![Some(1u8), Some(2)]).unwrap(), list(&[1, 2]));
-
-    // Reading is lenient both ways.
-    assert_eq!(from_value::<Vec<u8>>(&list(&[7, 8])).unwrap(), [7, 8]);
+    // Reading is lenient: bytes also fill a Vec<u8> or [u8; N].
     assert_eq!(
         from_value::<[u8; 2]>(&Value::Bytes(vec![7, 8])).unwrap(),
         [7, 8]

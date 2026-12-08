@@ -38,4 +38,21 @@ pub enum CallError {
     UnknownMethod,
     #[error("the provider couldn't decode the arguments: {0}")]
     InvalidArguments(String),
+    /// Produced only by the client library when its connection to the server
+    /// ends; never sent over the wire.
+    #[serde(skip)]
+    #[error("the connection to the server was lost")]
+    Disconnected,
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use crate::to_value;
+
+    #[test]
+    fn disconnected_never_appears_on_the_wire() {
+        assert!(to_value(&CallError::Disconnected).is_err());
+        assert!(to_value(&CallError::Timeout).is_ok());
+    }
 }
