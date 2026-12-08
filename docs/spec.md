@@ -425,9 +425,25 @@ convention.
   is `Int`, anything else `Float`), string, array, object, and
   `{"$bytes": "<base64>"}` as bytes. The server handles it as a provide
   without a session (`Provider::Pushed`); subscribers see an ordinary change.
+- Reading over HTTP: `GET /entities`, `GET /entities/{entity}` and
+  `GET /entities/{entity}/{interface}` return a snapshot as JSON, nested
+  entity → interface → instance like the paths (the narrower ones return the
+  sub-object; an unknown instance is `404`, an entity without instances an
+  empty object). An instance is its `Data` value as JSON:
+
+  ```json
+  {"phone": {"tanuki.battery": {
+      "properties": {"level": 80, "charging": null},
+      "updated_at": "2026-12-09T00:10:00Z",
+      "provider": {"pushed": {"client": "phone-cron"}}}}}
+  ```
+
+  `Value` → JSON is the reverse of the push mapping: numbers as numbers
+  (NaN and infinity as `null`), bytes as `{"$bytes": "<base64>"}`,
+  timestamps as RFC 3339 strings, durations as seconds (a float number).
 - **Deferred:** the rest of the JSON convenience layer over plain HTTP, for
-  the stateless half of the protocol (e.g. `GET /entities?..` for a
-  snapshot, `POST /call`), with bytes as `{"$bytes": "<base64>"}` and an error
+  the stateless half of the protocol (e.g. `POST /call`), with bytes as
+  `{"$bytes": "<base64>"}` and an error
   for anything else JSON can't express. Providing with methods and
   subscribing need a session and stay on the WebSocket. Also deferred: a
   `tanuki` CLI that prints traffic as JSON.
