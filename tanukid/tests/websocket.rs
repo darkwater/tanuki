@@ -3,12 +3,12 @@
 use std::{net::SocketAddr, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use tanuki::ws::Config;
 use tanuki_protocol::{
     CallError, CallId, Change, ClientMessage, Handshake, Instance, InstanceKey, MAX_FRAME,
     Provider, Query, RequestId, ServerMessage, SessionId, SubscriptionId, Value,
     decode_messagepack, encode_messagepack,
 };
+use tanukid::ws::Config;
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
@@ -17,7 +17,7 @@ const WAIT: Duration = Duration::from_secs(5);
 async fn start(config: Config) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(tanuki::serve(listener, Duration::from_secs(30), config));
+    tokio::spawn(tanukid::serve(listener, Duration::from_secs(30), config));
     address
 }
 

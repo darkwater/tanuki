@@ -857,29 +857,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 
 [[package]]
-name = "tanuki"
-version = "0.1.0"
-dependencies = [
- "axum",
- "futures-util",
- "tanuki-protocol",
- "thiserror",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "tracing",
- "tracing-subscriber",
- "tungstenite 0.29.0",
-]
-
-[[package]]
 name = "tanuki-client"
 version = "0.1.0"
 dependencies = [
  "futures-util",
  "imbl",
- "tanuki",
  "tanuki-client-core",
  "tanuki-protocol",
+ "tanukid",
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.30.0",
@@ -904,6 +889,21 @@ dependencies = [
  "rmp-serde",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "tanukid"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "tanuki-protocol",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "tungstenite 0.29.0",
 ]
 
 [[package]]

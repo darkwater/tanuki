@@ -354,10 +354,11 @@ a protocol decision.
 
 ```
 tanuki-protocol/    IDs, Value, InstanceKey, Query/Selector, messages, CallError, codecs
-tanuki/             server library (core/: registry, calls, subscriptions; runtime; ws) + thin binary
+tanukid/            server library (core/: registry, calls, subscriptions; runtime; ws) + thin binary
+tanuki/             client facade: re-exports tanuki-client, the macro and tanuki-interfaces
 tanuki-client-core/ sans-io client state machine (no_std + alloc)
 tanuki-client/      async layer, Tokio WebSocket transport, provide/serve, proxies, watch
-tanuki-macros/      #[tanuki::interface], re-exported by tanuki-client
+tanuki-macros/      #[tanuki::interface], re-exported by tanuki
 tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, ...)
 ```
 

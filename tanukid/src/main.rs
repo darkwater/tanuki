@@ -1,6 +1,6 @@
 use std::{io, net::SocketAddr};
 
-use tanuki::{core::DEFAULT_CALL_TIMEOUT, serve_with_shutdown, ws};
+use tanukid::{core::DEFAULT_CALL_TIMEOUT, serve_with_shutdown, ws};
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;

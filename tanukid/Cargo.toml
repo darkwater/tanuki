@@ -1,5 +1,5 @@
 [package]
-name = "tanuki"
+name = "tanukid"
 description = "Tanuki server"
 edition.workspace = true
 version.workspace = true

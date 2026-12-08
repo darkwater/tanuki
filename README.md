@@ -25,7 +25,7 @@ the decisions so far.
 - `tanuki-client/` — async client: `Client` and the `Connection` future over any
   byte-frame transport, raw calls, providing and watches (`watch_raw`, with
   `.states()`), and (feature `tokio`) the WebSocket `connect`
-- `tanuki/` — server: a synchronous core plus its owning task and the
+- `tanukid/` — server daemon: a synchronous core plus its owning task and the
   WebSocket layer
 
 The typed layer of the client (generated proxies, typed watches), the
@@ -35,7 +35,7 @@ not built yet.
 ## Run
 
 ```sh
-cargo run -p tanuki        # listens on 127.0.0.1:5167; set TANUKI_LISTEN to change
+cargo run -p tanukid       # listens on 127.0.0.1:5167; set TANUKI_LISTEN to change
 ```
 
 Connect a WebSocket to `/ws`. Clients speak MessagePack in binary frames,

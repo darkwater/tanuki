@@ -21,7 +21,7 @@ tokio-tungstenite = { version = "0.30.0", optional = true, default-features = fa
 tracing = "0.1.44"
 
 [dev-dependencies]
-tanuki = { path = "../tanuki" }
+tanukid = { path = "../tanukid" }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
 tokio-tungstenite = "0.30.0"
 tracing-subscriber = "0.3.23"

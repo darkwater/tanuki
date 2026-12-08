@@ -9,7 +9,6 @@ use std::{
 };
 
 use futures_util::{FutureExt, SinkExt, Stream, StreamExt, future::BoxFuture};
-use tanuki::ws::Config;
 use tanuki_client::{
     Client, ConnectionError, Dispatch, Instances, ProvidedState, RawUpdate, RequestError, Update,
     WATCH_CAPACITY, WatchEnded, connect, connect_spawned,
@@ -18,6 +17,7 @@ use tanuki_protocol::{
     CallError, Handshake, InstanceKey, MAX_FRAME, MethodName, Provider, Query, Selector, Value,
     encode_messagepack,
 };
+use tanukid::ws::Config;
 use tokio::{runtime::Runtime, time::timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -41,7 +41,7 @@ impl Server {
         let runtime = Runtime::new().unwrap();
         runtime.spawn(async move {
             let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
-            let _ = tanuki::serve(listener, Duration::from_secs(30), config).await;
+            let _ = tanukid::serve(listener, Duration::from_secs(30), config).await;
         });
         Self {
             runtime: Some(runtime),
