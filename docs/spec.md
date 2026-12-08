@@ -238,6 +238,12 @@ convention.
   default). `Field::optional` is set for both, so the inspector can show
   what may be left out. An interface can thus gain an optional field without
   breaking old clients. Encoding always writes every field (`None` as `Null`).
+- Numbers are loose, because JSON doesn't distinguish `4` from `4.0` and the
+  server's JSON layer can't know the target type: a float field also accepts
+  an `Int`, and an integer field also accepts a whole `Float` in its range
+  (`80.0` → `80`; `80.5` or `300.0` for a `u8` stay errors). This applies to
+  MessagePack input too. **Uncertain design:** the alternative is an
+  explicit `{"$int": 5}` in JSON, precise but unwieldy.
 - Built-in impls: `bool`, `i8`..`i64`, `u8`..`u32`, `f32`, `f64`, `String`,
   `Vec<T>` (`Vec<u8>` as bytes), `Option`, `Box`, `Arc`, `BTreeMap` (and
   `HashMap` with std) with string-like keys, `Value`, our name and ID types
@@ -299,7 +305,8 @@ convention.
   judged from `updated_at` by the consumer. A push is an ordinary provide
   otherwise: it takes over an online instance (logged; the session is told
   it lost it), and a later session providing the instance takes it over.
-  A pushed instance can be removed like an offline one.
+  A pushed instance can be removed like an offline one. Calling it fails
+  with `RemoteError::ProviderPushed` (nobody to answer).
 - Instances are removed explicitly: the online provider may remove its own
   instance, and any client may remove an offline instance (e.g. a leftover,
   from an inspector). No automatic expiry.
@@ -401,10 +408,26 @@ convention.
     binary.
   - Call timeouts are a `Duration` (`timeout`).
   - Results are `{"ok": ...}` / `{"err": ...}`, like any `Data` enum.
-- **Deferred:** a partially supported JSON convenience layer over plain HTTP
-  for the stateless half of the protocol (e.g. `GET /instances?..` for a
-  snapshot, `POST /call`) plus pushing properties without a session (see
-  `Provider::Pushed`), with bytes as `{"$bytes": "<base64>"}` and an error
+- Pushing over HTTP (first part of the JSON layer):
+
+  ```sh
+  curl -X PUT http://tanuki:5167/entities/phone/tanuki.battery \
+       -H 'tanuki-client: phone-cron' -H 'content-type: application/json' \
+       -d '{"level": 80}'
+  ```
+
+  The path reads "this interface of this entity" (`instances` is the
+  internal name, not a public one). The client name comes from the
+  `tanuki-client` header or a `client` query parameter (both given and
+  different: an error). `204` on success, `400` with a plain-text reason for
+  a bad name, bad JSON or no client name, `415` for another content type.
+  JSON maps to `Value` as null, bool, number (a whole number that fits `i64`
+  is `Int`, anything else `Float`), string, array, object, and
+  `{"$bytes": "<base64>"}` as bytes. The server handles it as a provide
+  without a session (`Provider::Pushed`); subscribers see an ordinary change.
+- **Deferred:** the rest of the JSON convenience layer over plain HTTP, for
+  the stateless half of the protocol (e.g. `GET /entities?..` for a
+  snapshot, `POST /call`), with bytes as `{"$bytes": "<base64>"}` and an error
   for anything else JSON can't express. Providing with methods and
   subscribing need a session and stay on the WebSocket. Also deferred: a
   `tanuki` CLI that prints traffic as JSON.
@@ -828,7 +851,7 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   // tanuki-protocol
   pub enum ProviderError { UnknownMethod, InvalidArguments(String), TooLarge }  // in Return
   pub enum RemoteError {                                                       // in Reply
-      NotProvided, ProviderOffline { since: Timestamp }, ProviderGone, Timeout,  // server
+      NotProvided, ProviderOffline { since: Timestamp }, ProviderPushed, ProviderGone, Timeout,  // server
       UnknownMethod, InvalidArguments(String), TooLarge,                         // provider
   }
   impl From<ProviderError> for RemoteError { .. }    // the server maps Return into Reply
@@ -855,6 +878,25 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   cause comes out exactly once, from whatever drives the connection: your own
   loop with the sans-io core, or the `Connection` future's output (logged by
   the spawned variant).
+
+## Standard interfaces
+
+**Decided** (shapes grow as they are used). The `tanuki.*` interfaces live in
+`tanuki-interfaces`, one module each.
+
+```rust
+#[tanuki::interface("tanuki.battery")]
+pub mod battery {
+    pub struct Properties {
+        pub level: u8,                // percent, 0..=100
+        pub charging: Option<bool>,   // None when the reporter can't tell
+    }
+}
+```
+
+A phone's cron job pushes it with `curl` (`{"level": 80}`, `charging` left
+out); a laptop provides it from a long-running process; a widget watches
+`Selector::Any`.
 
 ## Entity metadata
 
