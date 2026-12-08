@@ -1,0 +1,64 @@
+# Publishes the web inspector to GitHub Pages
+# (https://darkwater.github.io/tanuki/). Unlike ci.yml, this uses the
+# GitHub-specific Pages actions (configure-pages, upload-pages-artifact,
+# deploy-pages); they are isolated in this workflow so ci.yml stays portable
+# to Forgejo Actions.
+name: Pages
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  TRUNK_VERSION: v0.22.2
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the nightly, its components and targets.
+      - name: Install the pinned toolchain
+        run: |
+          command -v rustup || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" show active-toolchain || "$HOME/.cargo/bin/rustup" toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: pages-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: pages-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+
+      - name: Install trunk
+        run: |
+          curl -sSfL "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C "$HOME/.cargo/bin" trunk
+
+      - name: Build the inspector
+        working-directory: tanuki-inspector
+        run: trunk build --release --public-url /tanuki/
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: tanuki-inspector/dist
+      - uses: actions/deploy-pages@v4
+        id: deployment

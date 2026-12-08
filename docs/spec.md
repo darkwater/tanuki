@@ -555,9 +555,10 @@ tanuki-protocol/    IDs, Value, Data, InstanceKey, Query/Selector, messages, err
 tanukid/            server library (core/: registry, calls, subscriptions; runtime; ws) + thin binary
 tanuki/             client facade: re-exports tanuki-client (which carries the protocol and macros) and tanuki-interfaces
 tanuki-client-core/ sans-io client state machine (no_std + alloc)
-tanuki-client/      async layer, Tokio WebSocket transport, provide/serve, proxies, watch; re-exports protocol and macros
+tanuki-client/      async layer, Tokio and browser WebSocket transports, provide/serve, proxies, watch; re-exports protocol and macros
 tanuki-macros/      #[derive(Data)] and #[tanuki::interface], re-exported by tanuki
 tanuki-interfaces/  the tanuki.* interfaces (battery so far), as tanuki::interfaces
+tanuki-inspector/   egui inspector, native and web (see Inspector)
 ```
 
 Generated code names everything through one crate called `tanuki` (protocol,
@@ -678,7 +679,13 @@ refers to everything as `tanuki::..`, including `tanuki::interfaces::battery`.
   `Stream<Item = Result<Vec<u8>, E>> + Sink<Vec<u8>, Error = E>`. The
   WebSocket transport maps binary frames to `Vec<u8>` (a text frame from the
   server is a transport error), and `Stream::next` is cancel-safe inside the
-  connection's `select!`.
+  connection's `select!`. The Tokio transport speaks `ws://` and `wss://`
+  (rustls, `ring`, webpki roots). Behind a `web` feature, `connect_web(url,
+  name)` does the same in a browser over `gloo-net`; the browser socket isn't
+  `Send`, so a task on the browser's event loop owns it and the transport is
+  the `Send` channel pair to that task. The socket opens in the background,
+  so an unreachable server ends the connection rather than failing
+  `connect_web`.
 - `ConnectionError<E>` is generic over the transport error, but only
   `Connection<T>`'s output carries it. `Client` stores no cause, so no type
   parameter spreads into `Client`, proxies, handles or generated code.
@@ -934,13 +941,32 @@ combine with entity IDs and implemented interfaces in subscriptions and calls.
 
 ## Inspector
 
-**Requirement (user), design open.** A d-spy-like inspector, probably in
-egui: a column of entities, then the interfaces the selected entity
-implements, then that instance's properties, events and methods; plus a
-reverse view (all interfaces, then the entities implementing the selected
-one). Entities, interfaces, properties, provider state and a live event log
-come from one `watch_raw(Query::ALL)`; listing methods and rendering types and
-argument forms needs interface descriptions.
+**Requirement (user); version 1 built, the rest later.** A d-spy-like
+inspector in egui (`tanuki-inspector/`), native and in the browser (trunk,
+published to GitHub Pages). Everything comes from one `watch_raw(Query::ALL)`
+read as `.states()`.
+
+Version 1 is read-only. Three columns: **entities** (flat, sorted, with a
+substring filter), the selected entity's **interfaces** (each with a provider
+dot: online green, offline grey, pushed blue) and a **details pane** for the
+selected instance: `interface on entity`, the provider, `updated_at`
+(absolute and relative) and a **properties** section showing the `Value` as
+a collapsible tree. The top bar shows the connection state and URL. There is
+no automatic reconnect (see the client library), so a lost connection or ended
+watch shows `disconnected: <reason>` and a **Reconnect** button that starts a
+fresh link. Selections are kept by name, so they survive updates; an instance
+that disappears shows as gone. The browser build connects to
+`wss://tanuki.fbk.red/ws`; natively the URL is the first argument or
+`TANUKI_URL`, defaulting to the same.
+
+Structure: `model.rs` (what the UI shows: connection state, instances,
+selection; no egui or sockets), `link.rs` (connecting and writing the shared
+model; the only writer) and `ui.rs` (reads the model each frame).
+
+**Later:** the details pane also gets events (a live log) and methods (listing
+them and rendering types and argument forms needs interface descriptions),
+then editing; plus a reverse view (all interfaces, then the entities
+implementing the selected one).
 
 ## Scope of the first version
 

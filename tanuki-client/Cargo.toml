@@ -6,8 +6,11 @@ version.workspace = true
 
 [features]
 default = ["tokio"]
-# `connect` / `connect_spawned` and the WebSocket transport.
-tokio = ["tokio/net", "tokio/rt", "dep:tokio-tungstenite"]
+# `connect` / `connect_spawned` and the WebSocket transport (`ws://` and, with
+# rustls, `wss://`).
+tokio = ["tokio/net", "tokio/rt", "dep:tokio-tungstenite", "dep:rustls"]
+# `connect_web` and the browser WebSocket transport; for wasm32.
+web = ["dep:gloo-net", "dep:wasm-bindgen-futures"]
 
 [dependencies]
 imbl = "7"
@@ -17,9 +20,14 @@ tanuki-macros = { path = "../tanuki-macros" }
 tanuki-protocol = { path = "../tanuki-protocol" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["sync"] }
-# Plain `ws://`: no TLS features for now.
-tokio-tungstenite = { version = "0.30.0", optional = true, default-features = false, features = ["connect"] }
+tokio-tungstenite = { version = "0.30.0", optional = true, default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+# The crypto provider for tokio-tungstenite's rustls: `ring`, which needs only a
+# C compiler, unlike aws-lc-rs. With exactly one provider compiled in, rustls
+# picks it as the process default.
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 tracing = "0.1.44"
+gloo-net = { version = "0.8", default-features = false, features = ["websocket"], optional = true }
+wasm-bindgen-futures = { version = "0.4.80", optional = true }
 
 [dev-dependencies]
 tanukid = { path = "../tanukid" }

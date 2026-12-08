@@ -17,6 +17,19 @@
   Jiff depends on `portable-atomic`. That is a firmware configuration, not
   something `tanuki-protocol` decides.
 
+- Extra target: `wasm32-unknown-unknown`, for the browser build of
+  `tanuki-inspector` (and `tanuki-client` with `--no-default-features
+  --features web`). The web build uses [trunk](https://trunk-rs.github.io/trunk/)
+  (0.22.2 locally; the Pages workflow pins its own version), which fetches the
+  matching `wasm-bindgen` CLI itself:
+
+  ```sh
+  cargo build -p tanuki-inspector --target wasm32-unknown-unknown
+  cd tanuki-inspector && trunk build --release --public-url /tanuki/
+  ```
+
+  Both unstable features below work on this target.
+
 ## Unstable features
 
 - `min_specialization` (in `tanuki-protocol`): `Vec<u8>` implements `Data` as

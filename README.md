@@ -24,7 +24,8 @@ the decisions so far.
   (`no_std` + `alloc`)
 - `tanuki-client/` — async client: `Client` and the `Connection` future over any
   byte-frame transport, typed and raw calls, providing and watches (`watch`/`watch_raw`, with
-  `.states()`), and (feature `tokio`) the WebSocket `connect`; also re-exports
+  `.states()`), and the WebSocket `connect` (feature `tokio`, `ws://` and
+  `wss://`) or `connect_web` (feature `web`, for browsers); also re-exports
   the protocol and macros, so crates below the facade can generate interfaces
 - `tanuki-macros/` — proc macros: `#[derive(Data)]` and `#[interface]`
 - `tanuki/` — the facade applications depend on: the client, the protocol,
@@ -32,6 +33,8 @@ the decisions so far.
   refers to it as `::tanuki`)
 - `tanuki-interfaces/` — the `tanuki.*` standard interfaces (so far
   `tanuki.battery`), reached as `tanuki::interfaces`
+- `tanuki-inspector/` — egui inspector (entities, interfaces, properties; read-only),
+  native and in the browser
 - `tanukid/` — server daemon: a synchronous core plus its owning task, the
   WebSocket layer and the HTTP push endpoint
 
@@ -79,6 +82,21 @@ curl -X PUT http://127.0.0.1:5167/entities/phone/tanuki.battery \
   -d '{"level": 80}'
 ```
 
+The inspector connects to `wss://tanuki.fbk.red/ws` by default. Natively, give
+another URL as the first argument or in `TANUKI_URL`:
+
+```sh
+cargo run -p tanuki-inspector                       # or: cargo run -p tanuki-inspector ws://127.0.0.1:5167/ws
+```
+
+In the browser it is built with [trunk](https://trunk-rs.github.io/trunk/)
+(`cargo install trunk --locked`) and published to GitHub Pages from `master` at
+<https://darkwater.github.io/tanuki/>:
+
+```sh
+cd tanuki-inspector && trunk serve    # http://127.0.0.1:8080, connects to the default URL
+```
+
 ## Deploy
 
 `contrib/systemd/tanukid.service` runs the server as a systemd user service
@@ -95,4 +113,7 @@ cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknow
 cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
 cargo build -p tanuki-client --no-default-features
 cargo build -p tanuki --no-default-features
+cargo build -p tanuki-inspector --target wasm32-unknown-unknown
+cargo clippy -p tanuki-inspector --target wasm32-unknown-unknown -- -D warnings
+(cd tanuki-inspector && trunk build --release --public-url /tanuki/)
 ```

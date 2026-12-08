@@ -149,6 +149,14 @@ impl<P, K: Ord> Instances<P, K> {
     }
 }
 
+impl<P, K: Ord + Clone> FromIterator<(K, Arc<Instance<P>>)> for Instances<P, K> {
+    fn from_iter<T: IntoIterator<Item = (K, Arc<Instance<P>>)>>(iter: T) -> Self {
+        Self {
+            map: iter.into_iter().collect(),
+        }
+    }
+}
+
 impl<P, K: Ord + Clone> Clone for Instances<P, K> {
     fn clone(&self) -> Self {
         Self {

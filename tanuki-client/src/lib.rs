@@ -3,7 +3,8 @@
 //! [`Client::new`] takes any byte-frame transport and returns the shared
 //! [`Client`] plus the [`Connection`] future that drives it. Only the
 //! `tokio` feature (on by default: [`connect`], [`connect_spawned`], the
-//! WebSocket transport) needs a Tokio runtime.
+//! WebSocket transport) needs a Tokio runtime; the `web` feature is its
+//! counterpart for browsers (`connect_web`, wasm32).
 //!
 //! It also re-exports the protocol ([`tanuki_protocol`]) and the macros at its
 //! root, because the code `#[interface]` generates names everything through
@@ -20,6 +21,8 @@ mod provide;
 mod provided;
 mod routes;
 mod watch;
+#[cfg(feature = "web")]
+mod web;
 #[cfg(feature = "tokio")]
 mod ws;
 
@@ -35,5 +38,7 @@ pub use tanuki_protocol::*;
 pub use watch::{
     Decode, Instances, Raw, RawUpdate, RawWatch, States, Update, WATCH_CAPACITY, Watch, WatchEnded,
 };
+#[cfg(feature = "web")]
+pub use web::{BrowserSocketError, BrowserTransport, WebConnectError, connect_web};
 #[cfg(feature = "tokio")]
 pub use ws::{ConnectError, WebSocketError, WebSocketTransport, connect, connect_spawned};

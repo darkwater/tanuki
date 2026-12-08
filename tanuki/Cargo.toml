@@ -8,6 +8,8 @@ version.workspace = true
 default = ["tokio"]
 # `connect` / `connect_spawned` and the WebSocket transport of `tanuki-client`.
 tokio = ["tanuki-client/tokio"]
+# `connect_web` and the browser WebSocket transport of `tanuki-client`.
+web = ["tanuki-client/web"]
 
 [dependencies]
 tanuki-client = { path = "../tanuki-client", default-features = false }

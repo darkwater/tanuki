@@ -45,3 +45,5 @@ jobs:
         run: |
           cargo build -p tanuki-client --no-default-features
           cargo build -p tanuki --no-default-features
+      - name: Inspector for the browser (wasm32)
+        run: cargo build -p tanuki-inspector --target wasm32-unknown-unknown

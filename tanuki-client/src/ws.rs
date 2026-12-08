@@ -90,7 +90,7 @@ impl Sink<Vec<u8>> for WebSocketTransport {
 }
 
 /// Connects to the server's WebSocket, e.g. `ws://127.0.0.1:5167/ws`. Frames
-/// from the server aren't size-limited. Plain `ws://` only for now.
+/// from the server aren't size-limited. `wss://` uses rustls with the webpki roots.
 pub async fn connect(
     url: &str,
     name: ClientName,

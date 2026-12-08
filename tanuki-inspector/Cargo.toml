@@ -1,0 +1,27 @@
+[package]
+name = "tanuki-inspector"
+description = "Tanuki inspector: native and web (egui)"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "glow"] }
+futures-util = { version = "0.3.34", default-features = false }
+jiff = "1.1.0"
+tanuki = { path = "../tanuki", default-features = false }
+tracing = "0.1.44"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["wayland", "x11"] }
+tanuki = { path = "../tanuki", default-features = false, features = ["tokio"] }
+tokio = { version = "1.54.1", features = ["rt"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+jiff = { version = "1.1.0", features = ["js"] }
+tanuki = { path = "../tanuki", default-features = false, features = ["web"] }
+tracing-wasm = "0.2.1"
+wasm-bindgen-futures = "0.4.80"
+
+[lints]
+workspace = true

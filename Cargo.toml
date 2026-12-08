@@ -1,5 +1,5 @@
 [workspace]
-members = ["tanuki", "tanuki-client", "tanuki-client-core", "tanuki-interfaces", "tanuki-macros", "tanuki-protocol", "tanukid"]
+members = ["tanuki", "tanuki-client", "tanuki-client-core", "tanuki-interfaces", "tanuki-inspector", "tanuki-macros", "tanuki-protocol", "tanukid"]
 resolver = "3"
 
 [workspace.package]
