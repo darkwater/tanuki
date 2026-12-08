@@ -21,11 +21,22 @@ pub(crate) struct Inner {
     /// `None` once disconnected. Never locked across an `.await`.
     core: Mutex<Option<ClientCore<AsyncRoutes>>>,
     closed: watch::Sender<bool>,
+    /// Weak, so that the connection still ends once every client is gone.
+    outgoing: mpsc::WeakUnboundedSender<Vec<u8>>,
 }
 
 impl Inner {
     pub(crate) fn lock(&self) -> MutexGuard<'_, Option<ClientCore<AsyncRoutes>>> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues a frame from the connection itself. Call it under the lock,
+    /// like [`Client::send`], to keep the frames in order.
+    pub(crate) fn queue(&self, frame: Vec<u8>) {
+        match self.outgoing.upgrade() {
+            Some(outgoing) if outgoing.send(frame).is_ok() => {}
+            _ => debug!("every client handle is gone; dropping a frame"),
+        }
     }
 
     /// The connection ended: fails everything still pending and wakes
@@ -73,6 +84,7 @@ impl Client {
         let inner = Arc::new(Inner {
             core: Mutex::new(Some(core)),
             closed: watch::channel(false).0,
+            outgoing: outgoing.downgrade(),
         });
         let client = Self {
             inner: inner.clone(),

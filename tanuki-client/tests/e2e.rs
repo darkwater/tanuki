@@ -8,17 +8,18 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{FutureExt, SinkExt, StreamExt, future::BoxFuture};
+use futures_util::{FutureExt, SinkExt, Stream, StreamExt, future::BoxFuture};
 use tanuki::ws::Config;
 use tanuki_client::{
-    Client, ConnectionError, Dispatch, ProvidedState, RequestError, connect, connect_spawned,
+    Client, ConnectionError, Dispatch, Instances, ProvidedState, RawUpdate, RequestError, Update,
+    WATCH_CAPACITY, WatchEnded, connect, connect_spawned,
 };
 use tanuki_protocol::{
-    CallError, Change, ClientMessage, Handshake, InstanceKey, MAX_FRAME, MethodName, Query,
-    RequestId, ServerMessage, SubscriptionId, Value, decode_messagepack, encode_messagepack,
+    CallError, Handshake, InstanceKey, MAX_FRAME, MethodName, Provider, Query, Selector, Value,
+    encode_messagepack,
 };
-use tokio::{net::TcpStream, runtime::Runtime, time::timeout};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio::{runtime::Runtime, time::timeout};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -125,73 +126,27 @@ async fn provide(client: &Client, entity: &str) -> tanuki_client::RawProvided {
         .unwrap()
 }
 
-// A raw protocol client, to observe what the server publishes.
-struct Observer {
-    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+/// The next item of a watch.
+async fn next<S, T>(stream: &mut S) -> Result<T, WatchEnded>
+where
+    S: Stream<Item = Result<T, WatchEnded>> + Unpin,
+{
+    timeout(WAIT, stream.next())
+        .await
+        .expect("timed out waiting for the watch")
+        .expect("the watch ended without an error")
 }
 
-impl Observer {
-    async fn connect(server: &Server) -> Self {
-        let (mut socket, _) = connect_async(server.url()).await.unwrap();
-        let hello = Handshake::Hello {
-            client: "observer".parse().unwrap(),
-        };
-        socket
-            .send(Message::Binary(encode_messagepack(&hello).unwrap().into()))
-            .await
-            .unwrap();
-        let mut observer = Self { socket };
-        assert!(matches!(
-            observer.recv().await,
-            ServerMessage::Welcome { .. }
-        ));
-        observer
-    }
-
-    async fn recv(&mut self) -> ServerMessage {
-        loop {
-            let frame = timeout(WAIT, self.socket.next())
-                .await
-                .expect("timed out")
-                .expect("connection ended")
-                .expect("socket error");
-            match frame {
-                Message::Binary(bytes) => return decode_messagepack(&bytes).unwrap(),
-                Message::Ping(_) | Message::Pong(_) => {}
-                other => panic!("unexpected frame {other:?}"),
-            }
-        }
-    }
-
-    /// Subscribes to everything; returns the snapshot's instances.
-    async fn watch(&mut self) -> Vec<tanuki_protocol::InstanceEntry> {
-        let message = ClientMessage::Subscribe {
-            request: RequestId(1),
-            subscription: SubscriptionId(1),
-            query: Query::ALL,
-        };
-        self.socket
-            .send(Message::Binary(
-                encode_messagepack(&message).unwrap().into(),
-            ))
-            .await
-            .unwrap();
-        let ServerMessage::Snapshot { instances, .. } = self.recv().await else {
-            panic!("expected a Snapshot");
-        };
-        assert!(matches!(
-            self.recv().await,
-            ServerMessage::Done { result: Ok(()), .. }
-        ));
-        instances
-    }
-
-    async fn change(&mut self) -> Change {
-        let ServerMessage::Change { change, .. } = self.recv().await else {
-            panic!("expected a Change");
-        };
-        change
-    }
+async fn expect_end<S, T>(stream: &mut S, reason: WatchEnded)
+where
+    S: Stream<Item = Result<T, WatchEnded>> + Unpin,
+    T: std::fmt::Debug,
+{
+    assert_eq!(next(stream).await.unwrap_err(), reason);
+    assert!(
+        timeout(WAIT, stream.next()).await.unwrap().is_none(),
+        "the watch should have ended"
+    );
 }
 
 #[derive(Clone, Default)]
@@ -418,34 +373,6 @@ async fn call_errors() {
 // ---- provided instances ----
 
 #[tokio::test]
-async fn set_and_emit_reach_a_watcher() {
-    let server = Server::start();
-    let provider = server.client("provider").await;
-    let mut observer = Observer::connect(&server).await;
-    let lamp = provide(&provider, "lamp").await;
-    assert_eq!(lamp.key(), &key("lamp"));
-
-    let snapshot = observer.watch().await;
-    assert_eq!(snapshot.len(), 1);
-    assert_eq!(snapshot[0].instance.properties, props(false));
-
-    lamp.set(props(true));
-    let Change::Instance { instance, .. } = observer.change().await else {
-        panic!("expected an instance change");
-    };
-    assert_eq!(instance.properties, props(true));
-
-    lamp.emit(Value::from("blink"));
-    assert_eq!(
-        observer.change().await,
-        Change::Event {
-            key: key("lamp"),
-            event: Value::from("blink")
-        }
-    );
-}
-
-#[tokio::test]
 async fn offline_online_and_remove() {
     let server = Server::start();
     let provider = server.client("provider").await;
@@ -501,7 +428,6 @@ async fn takeover_revokes_the_old_provider() {
     let first = server.client("first").await;
     let second = server.client("second").await;
     let old = provide(&first, "lamp").await;
-    let mut observer = Observer::connect(&server).await;
 
     let revoked = tokio::spawn({
         let old = old.clone();
@@ -520,9 +446,14 @@ async fn takeover_revokes_the_old_provider() {
     assert!(logs.contains("Revoked"), "{logs}");
 
     // The server keeps the new provider's properties.
-    let snapshot = observer.watch().await;
-    assert_eq!(snapshot[0].instance.properties, props(true));
-    assert_eq!(snapshot[0].instance.provider.client().as_str(), "second");
+    let watcher = server.client("watcher").await;
+    let mut watch = watcher.watch_raw(Query::ALL).await.unwrap();
+    let RawUpdate::Snapshot(snapshot) = next(&mut watch).await.unwrap() else {
+        panic!("expected a Snapshot");
+    };
+    let lamp = snapshot.get(&key("lamp")).unwrap();
+    assert_eq!(lamp.properties, props(true));
+    assert_eq!(lamp.provider.client().as_str(), "second");
 }
 
 #[tokio::test]
@@ -542,6 +473,323 @@ async fn disconnect_marks_handles_disconnected() {
             .await,
         Err(RequestError::Disconnected)
     ));
+}
+
+// ---- watches ----
+
+fn key_of(entity: &str, interface: &str) -> InstanceKey {
+    InstanceKey {
+        entity: entity.parse().unwrap(),
+        interface: interface.parse().unwrap(),
+    }
+}
+
+fn snapshot_of(update: RawUpdate) -> Instances<Value, InstanceKey> {
+    match update {
+        Update::Snapshot(instances) => instances,
+        other => panic!("expected a Snapshot, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_watch_streams_snapshot_then_changes() {
+    let server = Server::start();
+    let provider = server.client("provider").await;
+    let watcher = server.client("watcher").await;
+    let lamp = provide(&provider, "lamp").await;
+
+    let mut watch = watcher.watch_raw(Query::ALL).await.unwrap();
+    let snapshot = snapshot_of(next(&mut watch).await.unwrap());
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot.get(&key("lamp")).unwrap().properties, props(false));
+
+    lamp.set(props(true));
+    let Update::Changed { key: k, old, new } = next(&mut watch).await.unwrap() else {
+        panic!("expected Changed");
+    };
+    assert_eq!(k, key("lamp"));
+    assert_eq!(old.unwrap().properties, props(false));
+    assert_eq!(new.properties, props(true));
+
+    // A new instance appears.
+    let fan = provide(&provider, "fan").await;
+    let Update::Changed { key: k, old, new } = next(&mut watch).await.unwrap() else {
+        panic!("expected Changed");
+    };
+    assert_eq!(k, key("fan"));
+    assert!(old.is_none());
+    assert_eq!(new.properties, props(false));
+
+    lamp.emit(Value::from("blink"));
+    let Update::Event { key: k, event } = next(&mut watch).await.unwrap() else {
+        panic!("expected an Event");
+    };
+    assert_eq!((k, event), (key("lamp"), Value::from("blink")));
+
+    fan.remove();
+    let Update::Removed { key: k, old } = next(&mut watch).await.unwrap() else {
+        panic!("expected Removed");
+    };
+    assert_eq!(k, key("fan"));
+    assert_eq!(old.properties, props(false));
+}
+
+#[tokio::test]
+async fn going_offline_and_online_is_a_change_of_the_provider() {
+    let server = Server::start();
+    let provider = server.client("provider").await;
+    let watcher = server.client("watcher").await;
+    let lamp = provide(&provider, "lamp").await;
+    let mut watch = watcher.watch_raw(Query::ALL).await.unwrap();
+    next(&mut watch).await.unwrap();
+
+    lamp.set_offline();
+    let Update::Changed { old, new, .. } = next(&mut watch).await.unwrap() else {
+        panic!("expected Changed");
+    };
+    let old = old.unwrap();
+    assert!(matches!(old.provider, Provider::Online { .. }));
+    assert!(matches!(new.provider, Provider::Offline { .. }));
+    assert_eq!(new.properties, old.properties);
+
+    lamp.set_online(props(true));
+    let Update::Changed { old, new, .. } = next(&mut watch).await.unwrap() else {
+        panic!("expected Changed");
+    };
+    assert!(matches!(old.unwrap().provider, Provider::Offline { .. }));
+    assert!(matches!(new.provider, Provider::Online { .. }));
+    assert_eq!(new.properties, props(true));
+}
+
+#[tokio::test]
+async fn queries_filter_by_entity_and_interface() {
+    let server = Server::start();
+    let provider = server.client("provider").await;
+    let watcher = server.client("watcher").await;
+    let lamp = provide(&provider, "lamp").await;
+    let fan = provide(&provider, "fan").await;
+    let lamp_light = provider
+        .provide_raw(
+            key_of("lamp", "tanuki.light"),
+            Value::Int(1),
+            Arc::new(TestDispatch),
+        )
+        .await
+        .unwrap();
+
+    let mut by_entity = watcher
+        .watch_raw(Query {
+            entity: Selector::Equals("lamp".parse().unwrap()),
+            interface: Selector::Any,
+        })
+        .await
+        .unwrap();
+    let snapshot = snapshot_of(next(&mut by_entity).await.unwrap());
+    assert_eq!(snapshot.len(), 2);
+    assert!(snapshot.get(&key("lamp")).is_some());
+    assert!(snapshot.get(&key_of("lamp", "tanuki.light")).is_some());
+
+    let mut by_interface = watcher
+        .watch_raw(Query {
+            entity: Selector::Any,
+            interface: Selector::Equals("tanuki.on_off".parse().unwrap()),
+        })
+        .await
+        .unwrap();
+    let snapshot = snapshot_of(next(&mut by_interface).await.unwrap());
+    assert_eq!(snapshot.len(), 2);
+    assert!(snapshot.get(&key("lamp")).is_some());
+    assert!(snapshot.get(&key("fan")).is_some());
+
+    // Updates the queries don't match are skipped; the first one that does
+    // match is the next item.
+    fan.set(props(true));
+    lamp_light.set(Value::Int(2));
+    lamp.set(props(true));
+    let Update::Changed { key: k, .. } = next(&mut by_entity).await.unwrap() else {
+        panic!("expected Changed");
+    };
+    assert_eq!(k, key_of("lamp", "tanuki.light"));
+    let Update::Changed { key: k, .. } = next(&mut by_interface).await.unwrap() else {
+        panic!("expected Changed");
+    };
+    assert_eq!(k, key("fan"));
+}
+
+#[tokio::test]
+async fn states_collapse_changes_made_before_the_first_poll() {
+    let server = Server::start();
+    let provider = server.client("provider").await;
+    let watcher = server.client("watcher").await;
+    let lamp = provide(&provider, "lamp").await;
+
+    // `states` subscribes first: the server sends each change to the
+    // subscriptions in order, so `states` gets it before `barrier`.
+    let mut states = watcher.watch_raw(Query::ALL).await.unwrap().states();
+    let mut barrier = watcher.watch_raw(Query::ALL).await.unwrap();
+    next(&mut barrier).await.unwrap();
+
+    for n in 1..=5 {
+        lamp.set(Value::Int(n));
+    }
+    // Once `barrier` has seen the last change, `states` has it queued too.
+    loop {
+        let Update::Changed { new, .. } = next(&mut barrier).await.unwrap() else {
+            panic!("expected Changed");
+        };
+        if new.properties == Value::Int(5) {
+            break;
+        }
+    }
+
+    let state = next(&mut states).await.unwrap();
+    assert_eq!(state.get(&key("lamp")).unwrap().properties, Value::Int(5));
+    assert!(
+        timeout(Duration::from_millis(100), states.next())
+            .await
+            .is_err(),
+        "the intermediate states should have been skipped"
+    );
+
+    lamp.set(Value::Int(6));
+    let state = next(&mut states).await.unwrap();
+    assert_eq!(state.get(&key("lamp")).unwrap().properties, Value::Int(6));
+}
+
+#[tokio::test]
+async fn states_skip_events_that_change_nothing() {
+    let server = Server::start();
+    let provider = server.client("provider").await;
+    let watcher = server.client("watcher").await;
+    let lamp = provide(&provider, "lamp").await;
+
+    let mut states = watcher.watch_raw(Query::ALL).await.unwrap().states();
+    next(&mut states).await.unwrap();
+
+    lamp.emit(Value::from("pressed"));
+    assert!(
+        timeout(Duration::from_millis(100), states.next())
+            .await
+            .is_err(),
+        "an event alone should not produce a state"
+    );
+    lamp.set(Value::Int(1));
+    let state = next(&mut states).await.unwrap();
+    assert_eq!(state.get(&key("lamp")).unwrap().properties, Value::Int(1));
+}
+
+#[tokio::test]
+async fn a_watch_that_is_not_read_lags_alone() {
+    const CHANGES: i64 = WATCH_CAPACITY as i64 + 100;
+    let server = Server::start();
+    let provider = server.client("provider").await;
+    let watcher = server.client("watcher").await;
+    let lamp = provide(&provider, "lamp").await;
+
+    let mut slow = watcher.watch_raw(Query::ALL).await.unwrap();
+    let mut fast = watcher.watch_raw(Query::ALL).await.unwrap();
+    let (forward, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(update)) = fast.next().await {
+            if forward.send(update).is_err() {
+                break;
+            }
+        }
+    });
+
+    async fn wait_for_value(seen: &mut tokio::sync::mpsc::UnboundedReceiver<RawUpdate>, n: i64) {
+        loop {
+            let update = timeout(WAIT, seen.recv()).await.unwrap().unwrap();
+            if let Update::Changed { new, .. } = update
+                && new.properties == Value::Int(n)
+            {
+                return;
+            }
+        }
+    }
+
+    for n in 1..=CHANGES {
+        lamp.set(Value::Int(n));
+    }
+    // The fast watch saw everything, so the slow one was offered it all.
+    wait_for_value(&mut seen, CHANGES).await;
+
+    // The slow watch still delivers what it buffered, then reports the lag.
+    let mut buffered = 0;
+    loop {
+        match next(&mut slow).await {
+            Ok(_) => buffered += 1,
+            Err(reason) => {
+                assert_eq!(reason, WatchEnded::Lagged);
+                break;
+            }
+        }
+    }
+    assert!(
+        buffered >= WATCH_CAPACITY,
+        "only {buffered} updates buffered"
+    );
+    assert!(timeout(WAIT, slow.next()).await.unwrap().is_none());
+
+    // Everything else carries on, without a protocol error.
+    lamp.set(Value::Int(-1));
+    wait_for_value(&mut seen, -1).await;
+    assert!(watcher.closed().now_or_never().is_none());
+    let mut again = watcher.watch_raw(Query::ALL).await.unwrap();
+    let snapshot = snapshot_of(next(&mut again).await.unwrap());
+    assert_eq!(
+        snapshot.get(&key("lamp")).unwrap().properties,
+        Value::Int(-1)
+    );
+}
+
+#[tokio::test]
+async fn server_shutdown_ends_watches_and_states() {
+    let server = Server::start();
+    let provider = server.client("provider").await;
+    let watcher = server.client("watcher").await;
+    provide(&provider, "lamp").await;
+    let mut watch = watcher.watch_raw(Query::ALL).await.unwrap();
+    let mut states = watcher.watch_raw(Query::ALL).await.unwrap().states();
+    next(&mut watch).await.unwrap();
+    next(&mut states).await.unwrap();
+
+    server.stop();
+    expect_end(&mut watch, WatchEnded::Disconnected).await;
+    expect_end(&mut states, WatchEnded::Disconnected).await;
+    assert!(matches!(
+        watcher.watch_raw(Query::ALL).await,
+        Err(RequestError::Disconnected)
+    ));
+}
+
+#[tokio::test]
+async fn dropping_a_watch_unsubscribes_it() {
+    let server = Server::start();
+    let provider = server.client("provider").await;
+    let watcher = server.client("watcher").await;
+    let lamp = provide(&provider, "lamp").await;
+    let mut kept = watcher.watch_raw(Query::ALL).await.unwrap();
+    next(&mut kept).await.unwrap();
+
+    let dropped = watcher.watch_raw(Query::ALL).await.unwrap();
+    let dropped_states = watcher.watch_raw(Query::ALL).await.unwrap().states();
+    drop(dropped);
+    drop(dropped_states);
+    // Changes in flight while the unsubscribes are handled.
+    for n in 1..=50 {
+        lamp.set(Value::Int(n));
+    }
+    for n in 1..=50 {
+        let Update::Changed { new, .. } = next(&mut kept).await.unwrap() else {
+            panic!("expected Changed");
+        };
+        assert_eq!(new.properties, Value::Int(n));
+    }
+    assert!(watcher.closed().now_or_never().is_none());
+    // The round trip also shows the connection handles requests.
+    let mut again = watcher.watch_raw(Query::ALL).await.unwrap();
+    snapshot_of(next(&mut again).await.unwrap());
 }
 
 // ---- keepalive ----

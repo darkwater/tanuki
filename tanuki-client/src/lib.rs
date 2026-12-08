@@ -10,6 +10,7 @@ mod connection;
 mod error;
 mod provided;
 mod routes;
+mod watch;
 #[cfg(feature = "tokio")]
 mod ws;
 
@@ -18,5 +19,9 @@ pub use connection::Connection;
 pub use error::{ConnectionError, RequestError};
 pub use provided::{ProvidedState, RawProvided};
 pub use routes::Dispatch;
+pub use watch::{
+    Decode, Instance, Instances, Raw, RawUpdate, RawWatch, States, Update, WATCH_CAPACITY, Watch,
+    WatchEnded,
+};
 #[cfg(feature = "tokio")]
 pub use ws::{ConnectError, WebSocketError, WebSocketTransport, connect, connect_spawned};

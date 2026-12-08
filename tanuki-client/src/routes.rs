@@ -1,11 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use futures_util::future::BoxFuture;
 use tanuki_client_core::Routes;
-use tanuki_protocol::{CallError, InstanceKey, MethodName, OpError, Value};
-use tokio::sync::{oneshot, watch};
+use tanuki_protocol::{CallError, InstanceKey, MethodName, OpError, SubscriptionId, Value};
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::ProvidedState;
+use crate::{ProvidedState, watch::Incoming};
 
 /// Serves the calls to a provided instance. Calls are served concurrently:
 /// the returned futures run side by side on the connection.
@@ -27,6 +27,8 @@ pub(crate) enum Request {
         key: InstanceKey,
         operation: &'static str,
     },
+    /// Fire and forget: the unsubscribe of a dropped or lagged watch.
+    Unsubscribe(SubscriptionId),
 }
 
 /// What the connection needs to serve one provided instance.
@@ -35,9 +37,14 @@ pub(crate) struct ProvidedRoute {
     pub(crate) state: Arc<watch::Sender<ProvidedState>>,
 }
 
-/// Placeholder for the watch step: where a subscription's updates will go.
-#[allow(dead_code, reason = "watches are the next step")]
-pub(crate) struct Subscription(());
+/// Where a subscription's updates go. `Event` hands out `&Subscription`, so
+/// closing the channel on lag needs interior mutability.
+pub(crate) struct Subscription {
+    /// `None` once the watch lagged: the channel is closed.
+    pub(crate) sender: Mutex<Option<mpsc::Sender<Incoming>>>,
+    /// Shared with the watch, which reports it when the channel closes.
+    pub(crate) lagged: Arc<AtomicBool>,
+}
 
 pub(crate) struct AsyncRoutes;
 

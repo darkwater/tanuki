@@ -13,7 +13,12 @@ use tanuki_protocol::{CallError, CallId, Value};
 use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
-use crate::{ConnectionError, ProvidedState, client::Inner, routes::Request};
+use crate::{
+    ConnectionError, ProvidedState,
+    client::Inner,
+    routes::Request,
+    watch::{Incoming, Push},
+};
 
 type Running = FuturesUnordered<BoxFuture<'static, (CallId, Result<Value, CallError>)>>;
 
@@ -186,6 +191,7 @@ fn receive<E>(inner: &Inner, frame: &[u8]) -> Result<Option<Invoke>, ConnectionE
     let Some(core) = guard.as_mut() else {
         return Err(ConnectionError::Closed);
     };
+    let mut lagged = None;
     let event = core.receive(frame).map_err(|error| match error {
         ReceiveError::Decode(error) => ConnectionError::Decode(error),
         ReceiveError::Protocol(error) => ConnectionError::Protocol(error),
@@ -202,13 +208,17 @@ fn receive<E>(inner: &Inner, frame: &[u8]) -> Result<Option<Invoke>, ConnectionE
                     warn!(%key, operation, %error, "the server rejected the operation");
                 }
             },
+            Request::Unsubscribe(id) => match result {
+                Ok(()) => trace!(%id, "the server accepted the unsubscribe"),
+                Err(error) => warn!(%id, %error, "the server rejected an unsubscribe"),
+            },
             Request::Reply(_) => warn!("a Done answered a request waiting for a reply"),
         },
         Event::Reply { route, result } => match route {
             Request::Reply(answer) => {
                 let _ = answer.send(result);
             }
-            Request::Done(_) | Request::Log { .. } => {
+            Request::Done(_) | Request::Log { .. } | Request::Unsubscribe(_) => {
                 warn!("a Reply answered a request waiting for a Done");
             }
         },
@@ -230,8 +240,31 @@ fn receive<E>(inner: &Inner, frame: &[u8]) -> Result<Option<Invoke>, ConnectionE
             info!(%key, %by, "the instance was taken over");
             provided.state.send_replace(ProvidedState::Revoked { by });
         }
-        Event::Snapshot { .. } | Event::Change { .. } => {
-            warn!("ignoring a subscription message: this client has no watches yet");
+        Event::Snapshot {
+            subscription,
+            id,
+            instances,
+        } => {
+            if let Push::Lagged = subscription.push(id, Incoming::Snapshot(instances)) {
+                lagged = Some(id);
+            }
+        }
+        Event::Change {
+            subscription,
+            id,
+            change,
+        } => {
+            if let Push::Lagged = subscription.push(id, Incoming::Change(change)) {
+                lagged = Some(id);
+            }
+        }
+    }
+    // The event's borrow of the core has ended: end a lagged watch's
+    // subscription, still under the lock so the frame keeps its place.
+    if let Some(id) = lagged {
+        match core.unsubscribe(id, Request::Unsubscribe(id)) {
+            Ok(frame) => inner.queue(frame),
+            Err(error) => warn!(%id, %error, "couldn't send an unsubscribe request"),
         }
     }
     Ok(None)

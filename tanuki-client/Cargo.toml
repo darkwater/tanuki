@@ -10,6 +10,7 @@ default = ["tokio"]
 tokio = ["tokio/net", "tokio/rt", "dep:tokio-tungstenite"]
 
 [dependencies]
+imbl = "7"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 tanuki-client-core = { path = "../tanuki-client-core" }
 tanuki-protocol = { path = "../tanuki-protocol" }
