@@ -264,8 +264,9 @@ convention.
   defined in `tanuki-protocol`. The server configures its WebSocket with it
   and closes with 1009 (message too big) when exceeded. The client core's
   frame methods check it and return `TooLarge` without registering anything.
-  In the async layer a call gets a client-only `CallError::TooLarge`
-  (`#[serde(skip)]`), `provide_raw` / `watch_raw` return
+  In the async layer a call gets `CallError::TooLarge` (a wire variant: a
+  provider whose return value is too large sends `Err(TooLarge)` in its
+  place), `provide_raw` / `watch_raw` return
   `RequestError { Disconnected, TooLarge }`, and handle methods warn and drop.
   Server-to-client frames aren't limited by the client (snapshots aggregate
   many instances). Large content (files over the clipboard) would need
