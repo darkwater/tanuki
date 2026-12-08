@@ -16,8 +16,9 @@ tanuki-protocol = { path = "../tanuki-protocol" }
 
 [dev-dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+tanuki-interfaces = { path = "../tanuki-interfaces" }
 tanukid = { path = "../tanukid" }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 trybuild = "1.0.126"
 
 [lints]

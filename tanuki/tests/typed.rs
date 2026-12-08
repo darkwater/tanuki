@@ -582,3 +582,63 @@ async fn watch_ends_with_disconnected_when_the_connection_drops() {
     drop(server);
     assert_eq!(next(&mut watch).await.err(), Some(WatchEnded::Disconnected));
 }
+
+/// A minimal HTTP client for the push endpoint.
+async fn http_push(address: SocketAddr, entity: &EntityId, body: &str) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let request = format!(
+        "PUT /entities/{entity}/tanuki.battery HTTP/1.1\r\nhost: {address}\r\n\
+         connection: close\r\ntanuki-client: phone cron\r\n\
+         content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+}
+
+#[tokio::test]
+async fn a_battery_pushed_over_http_is_seen_by_a_typed_watch() {
+    use tanuki_interfaces::battery;
+
+    let server = Server::start();
+    let id = entity("phone");
+    let watcher = server.client("widget").await;
+    let mut watch = watcher
+        .watch::<battery::Interface>(Selector::Any)
+        .await
+        .unwrap();
+    expect!(Update::Snapshot(snapshot) = update(&mut watch).await);
+    assert!(snapshot.is_empty());
+
+    // An integer level and no `charging`.
+    http_push(server.address, &id, r#"{"level": 80}"#).await;
+    expect!(
+        Update::Changed {
+            key,
+            old: None,
+            new
+        } = update(&mut watch).await
+    );
+    assert_eq!(key, id);
+    assert_eq!(new.properties.level, 80);
+    assert_eq!(new.properties.charging, None);
+    assert!(matches!(new.provider, Provider::Pushed { .. }));
+
+    // `80.0` is loose enough for a `u8`.
+    http_push(server.address, &id, r#"{"level": 80.0, "charging": true}"#).await;
+    expect!(
+        Update::Changed {
+            old: Some(old),
+            new,
+            ..
+        } = update(&mut watch).await
+    );
+    assert_eq!(old.properties.charging, None);
+    assert_eq!(new.properties.level, 80);
+    assert_eq!(new.properties.charging, Some(true));
+    assert!(matches!(new.provider, Provider::Pushed { .. }));
+}

@@ -28,14 +28,15 @@ the decisions so far.
 - `tanuki-macros/` — proc macros: `#[derive(Data)]` and `#[interface]`
 - `tanuki/` — the facade applications depend on: re-exports the protocol, the
   client and the macros (generated code refers to it as `::tanuki`)
-- `tanukid/` — server daemon: a synchronous core plus its owning task and the
-  WebSocket layer
+- `tanuki-interfaces/` — the `tanuki.*` standard interfaces (so far
+  `tanuki.battery`), built on the facade
+- `tanukid/` — server daemon: a synchronous core plus its owning task, the
+  WebSocket layer and the HTTP push endpoint
 
 Interfaces are declared with `#[tanuki::interface]` (traits, descriptions,
 `Serve` and proxies are generated) and used through the typed client layer:
 `client.provide(..)` with `Provided<I>` handles, `client.proxy::<I>(..)` and
-`client.watch::<I>(..)`. The `tanuki.*` interface crate is designed but not
-built yet.
+`client.watch::<I>(..)`. The `tanuki.*` interfaces live in `tanuki-interfaces`.
 
 ## Run
 
@@ -58,6 +59,17 @@ extension (−1) and durations extension 1, which JSON can't show:
 {"call": {"request": 3, "key": {"entity": "desk", "interface": "tanuki.on_off"}, "method": "set", "args": {"on": false}, "timeout": <1.5 s duration>}}
 ```
 
+A script without a session can push properties over HTTP: the instance is then
+`Pushed` (nobody can call it). The client name goes in the `tanuki-client`
+header or the `client` query parameter, the body is JSON (`{"$bytes":
+"<base64>"}` for bytes), and success is `204`:
+
+```sh
+curl -X PUT http://127.0.0.1:5167/entities/phone/tanuki.battery \
+  -H 'tanuki-client: phone cron' -H 'content-type: application/json' \
+  -d '{"level": 80}'
+```
+
 ## Checks
 
 ```sh
@@ -67,4 +79,5 @@ cargo test --workspace
 cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknown-none-elf
 cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
 cargo build -p tanuki-client --no-default-features
+cargo build -p tanuki --no-default-features
 ```

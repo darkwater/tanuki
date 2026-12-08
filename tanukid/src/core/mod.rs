@@ -6,8 +6,8 @@
 use std::{collections::HashMap, time::Duration};
 
 use tanuki_protocol::{
-    CallId, Change, ClientMessage, ClientName, Instance, InstanceKey, OpError, RemoteError,
-    RequestId, ServerMessage, SessionId, Timestamp,
+    CallId, Change, ClientMessage, ClientName, Instance, InstanceKey, OpError, Provider,
+    RemoteError, RequestId, ServerMessage, SessionId, Timestamp, Value,
 };
 use tracing::{debug, warn};
 
@@ -94,26 +94,11 @@ impl Core {
                 key,
                 properties,
             } => {
-                let provided =
-                    self.registry
-                        .provide(now, &key, client.clone(), session, properties);
-                if let Some(displaced) = provided.displaced {
-                    send(
-                        fx,
-                        displaced,
-                        ServerMessage::Revoked {
-                            key: key.clone(),
-                            by: client,
-                        },
-                    );
-                }
-                self.notify(
-                    fx,
-                    Change::Instance {
-                        key,
-                        instance: provided.instance,
-                    },
-                );
+                let provider = Provider::Online {
+                    client: client.clone(),
+                    session,
+                };
+                self.provide(now, fx, key, provider, properties);
                 done(fx, session, request, Ok(()));
             }
             ClientMessage::Update {
@@ -220,6 +205,50 @@ impl Core {
                 done(fx, session, request, result);
             }
         }
+    }
+
+    /// A provide without a session (an HTTP push): creates or replaces the
+    /// instance, which is then `Pushed`. An online provider is told it lost it.
+    pub fn push(
+        &mut self,
+        now: Timestamp,
+        key: InstanceKey,
+        client: ClientName,
+        properties: Value,
+        fx: &mut Vec<Effect>,
+    ) {
+        debug!(%key, %client, "push");
+        self.provide(now, fx, key, Provider::Pushed { client }, properties);
+    }
+
+    /// Stores the instance and announces it, revoking a displaced session.
+    fn provide(
+        &mut self,
+        now: Timestamp,
+        fx: &mut Vec<Effect>,
+        key: InstanceKey,
+        provider: Provider,
+        properties: Value,
+    ) {
+        let by = provider.client().clone();
+        let provided = self.registry.provide(now, &key, provider, properties);
+        if let Some(displaced) = provided.displaced {
+            send(
+                fx,
+                displaced,
+                ServerMessage::Revoked {
+                    key: key.clone(),
+                    by,
+                },
+            );
+        }
+        self.notify(
+            fx,
+            Change::Instance {
+                key,
+                instance: provided.instance,
+            },
+        );
     }
 
     /// Ends a session. Unknown sessions are ignored, so this is idempotent.

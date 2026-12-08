@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use crate::{Data, DataError, Type, Value};
+use crate::{Data, DataError, Type, Value, ValueKind};
 
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
@@ -18,7 +18,11 @@ macro_rules! id_type {
             }
 
             fn from_value(value: Value) -> Result<Self, DataError> {
-                i64::from_value(value).map(|id| Self(id as u64))
+                // Strict: not the loose numbers of `i64`.
+                match value {
+                    Value::Int(id) => Ok(Self(id as u64)),
+                    other => Err(DataError::expected(ValueKind::Int, &other)),
+                }
             }
 
             fn describe() -> Type {

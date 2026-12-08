@@ -1,0 +1,11 @@
+[package]
+name = "tanuki-interfaces"
+description = "The tanuki.* standard interfaces"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+tanuki = { path = "../tanuki", default-features = false }
+
+[lints]
+workspace = true

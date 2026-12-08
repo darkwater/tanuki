@@ -311,17 +311,47 @@ fn integers_are_range_checked() {
     assert!(u32::from_value(Value::Int(-1)).is_err());
     assert_eq!(i8::from_value(Value::Int(-128)).unwrap(), -128);
     assert_eq!(i64::from_value(Value::Int(i64::MIN)).unwrap(), i64::MIN);
-    assert_eq!(
-        u8::from_value(Value::Float(1.0)).unwrap_err().to_string(),
-        "expected int, found float"
-    );
 }
 
 #[test]
-fn floats_are_strict_and_may_be_non_finite() {
+fn integers_accept_whole_floats_in_range() {
+    assert_eq!(u8::from_value(Value::Float(80.0)).unwrap(), 80);
+    assert_eq!(i8::from_value(Value::Float(-128.0)).unwrap(), -128);
+    assert_eq!(i64::from_value(Value::Float(-0.0)).unwrap(), 0);
+    assert_eq!(
+        i64::from_value(Value::Float(-9_223_372_036_854_775_808.0)).unwrap(),
+        i64::MIN
+    );
+    // Fractional, non-finite and beyond i64: not an int.
+    for bad in [80.5, f64::NAN, f64::INFINITY, 9_223_372_036_854_775_808.0] {
+        assert_eq!(
+            u8::from_value(Value::Float(bad)).unwrap_err().to_string(),
+            "expected int, found float",
+            "{bad}"
+        );
+        assert!(i64::from_value(Value::Float(bad)).is_err(), "{bad}");
+    }
+    // Whole but outside the type's range.
+    assert_eq!(
+        u8::from_value(Value::Float(300.0)).unwrap_err().kind,
+        DataErrorKind::OutOfRange {
+            found: 300,
+            ty: "u8"
+        }
+    );
+    assert!(u32::from_value(Value::Float(-1.0)).is_err());
+    // Other kinds stay errors, and IDs stay strict.
+    assert!(u8::from_value(Value::from("1")).is_err());
+    assert!(CallId::from_value(Value::Float(1.0)).is_err());
+}
+
+#[test]
+fn floats_accept_ints_and_may_be_non_finite() {
     round_trip(0.5f64, Value::Float(0.5));
     round_trip(0.5f32, Value::Float(0.5));
-    assert!(f64::from_value(Value::Int(1)).is_err());
+    assert_eq!(f64::from_value(Value::Int(1)).unwrap(), 1.0);
+    assert_eq!(f32::from_value(Value::Int(-7)).unwrap(), -7.0);
+    assert!(f64::from_value(Value::from("1")).is_err());
     assert!(f64::from_value(Value::Float(f64::NAN)).unwrap().is_nan());
     assert_eq!(f64::INFINITY.to_value(), Value::Float(f64::INFINITY));
 }

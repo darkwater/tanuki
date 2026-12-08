@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use tanuki_protocol::{
-    ClientName, Instance, InstanceEntry, InstanceKey, OpError, Provider, Query, RemoteError,
-    SessionId, Timestamp, Value,
+    Instance, InstanceEntry, InstanceKey, OpError, Provider, Query, RemoteError, SessionId,
+    Timestamp, Value,
 };
 use tracing::warn;
 
@@ -24,29 +24,35 @@ pub struct Provided {
 }
 
 impl Registry {
-    /// Always succeeds: the new provider takes over, replacing properties.
+    /// Always succeeds: the new provider (an online session, or a push)
+    /// takes over, replacing properties.
     pub fn provide(
         &mut self,
         now: Timestamp,
         key: &InstanceKey,
-        client: ClientName,
-        session: SessionId,
+        provider: Provider,
         properties: Value,
     ) -> Provided {
         let mut displaced = None;
         if let Some(previous) = self.instances.get(key) {
-            match &previous.provider {
-                Provider::Online { session: old, .. } if *old != session => {
-                    warn!(%key, %old, new = %session, "provider taken over from an online session");
-                    displaced = Some(*old);
+            if let Provider::Online { session: old, .. } = &previous.provider {
+                match &provider {
+                    Provider::Online { session, .. } if session == old => {}
+                    Provider::Online { session, .. } => {
+                        warn!(%key, %old, new = %session, "provider taken over from an online session");
+                        displaced = Some(*old);
+                    }
+                    _ => {
+                        warn!(%key, %old, "push took over an instance from an online session");
+                        displaced = Some(*old);
+                    }
                 }
-                _ => {}
             }
-            if previous.provider.client() != &client {
+            if previous.provider.client() != provider.client() {
                 warn!(
                     %key,
                     previous = %previous.provider.client(),
-                    new = %client,
+                    new = %provider.client(),
                     "instance taken over by a different client name"
                 );
             }
@@ -54,7 +60,7 @@ impl Registry {
         let instance = Instance {
             properties,
             updated_at: now,
-            provider: Provider::Online { client, session },
+            provider,
         };
         self.instances.insert(key.clone(), instance.clone());
         Provided {
@@ -107,7 +113,7 @@ impl Registry {
     }
 
     /// The online provider may remove its own instance; anyone may remove an
-    /// offline one.
+    /// offline or pushed one.
     pub fn remove(&mut self, session: SessionId, key: &InstanceKey) -> Result<(), OpError> {
         match self.instances.get(key) {
             None => Err(OpError::NotFound),
@@ -156,6 +162,7 @@ impl Registry {
             Some(Provider::Offline { since, .. }) => {
                 Err(RemoteError::ProviderOffline { since: *since })
             }
+            Some(Provider::Pushed { .. }) => Err(RemoteError::ProviderPushed),
             Some(Provider::Online { session, .. }) => Ok(*session),
         }
     }

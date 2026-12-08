@@ -71,6 +71,12 @@ fn online(client_name: &str, session: SessionId) -> Provider {
     }
 }
 
+fn pushed(client_name: &str) -> Provider {
+    Provider::Pushed {
+        client: client(client_name),
+    }
+}
+
 fn instance(properties: Value, updated_at: Timestamp, provider: Provider) -> Instance {
     Instance {
         properties,
@@ -182,6 +188,13 @@ impl Harness {
     fn send(&mut self, now: Timestamp, session: SessionId, message: ClientMessage) -> Vec<Effect> {
         let mut fx = Vec::new();
         self.core.handle(now, session, message, &mut fx);
+        fx
+    }
+
+    fn push(&mut self, now: Timestamp, name: &str, properties: Value) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        self.core
+            .push(now, lamp(), client(name), properties, &mut fx);
         fx
     }
 
@@ -973,4 +986,105 @@ fn messages_from_an_unknown_session_are_ignored() {
         panic!("no snapshot");
     };
     assert!(instances.is_empty());
+}
+
+#[test]
+fn a_push_creates_a_pushed_instance_and_notifies_subscribers() {
+    let mut h = Harness::new();
+    let watcher = h.connect("watcher");
+    h.watch_all(watcher, 1);
+
+    let fx = h.push(at(3), "phone cron", on(true));
+    let expected = instance(on(true), at(3), pushed("phone cron"));
+    assert_eq!(
+        fx,
+        [send(watcher, change(1, instance_change(lamp(), expected)))]
+    );
+}
+
+#[test]
+fn a_push_over_an_online_instance_revokes_that_session() {
+    let mut h = Harness::new();
+    let watcher = h.connect("watcher");
+    let hue = h.connect("hue");
+    h.send(at(1), hue, provide(1, lamp(), on(false)));
+    h.watch_all(watcher, 1);
+
+    let fx = h.push(at(5), "phone cron", on(true));
+    let expected = instance(on(true), at(5), pushed("phone cron"));
+    assert_eq!(
+        fx,
+        [
+            send(
+                hue,
+                ServerMessage::Revoked {
+                    key: lamp(),
+                    by: client("phone cron")
+                }
+            ),
+            send(watcher, change(1, instance_change(lamp(), expected))),
+        ]
+    );
+    let fx = h.send(at(6), hue, update(2, lamp(), on(false)));
+    assert_eq!(fx, [send(hue, done(2, Err(OpError::NotProvider)))]);
+}
+
+#[test]
+fn a_push_replaces_offline_and_pushed_instances_quietly() {
+    let mut h = Harness::new();
+    let hue = h.connect("hue");
+    h.send(at(1), hue, provide(1, lamp(), on(false)));
+    h.disconnect(at(2), hue);
+    assert!(h.push(at(3), "phone cron", on(true)).is_empty());
+    assert!(h.push(at(4), "phone cron", on(false)).is_empty());
+}
+
+#[test]
+fn a_session_providing_takes_over_a_pushed_instance_without_revoking_anyone() {
+    let mut h = Harness::new();
+    let watcher = h.connect("watcher");
+    let hue = h.connect("hue");
+    h.push(at(1), "phone cron", on(false));
+    h.watch_all(watcher, 1);
+
+    let fx = h.send(at(5), hue, provide(1, lamp(), on(true)));
+    let expected = instance(on(true), at(5), online("hue", hue));
+    assert_eq!(
+        fx,
+        [
+            send(watcher, change(1, instance_change(lamp(), expected))),
+            send(hue, done(1, Ok(()))),
+        ]
+    );
+}
+
+#[test]
+fn a_pushed_instance_can_be_removed_by_anyone() {
+    let mut h = Harness::new();
+    let watcher = h.connect("watcher");
+    let other = h.connect("inspector");
+    h.push(at(1), "phone cron", on(false));
+    h.watch_all(watcher, 1);
+
+    let fx = h.send(at(3), other, remove(1, lamp()));
+    assert_eq!(
+        fx,
+        [
+            send(watcher, change(1, Change::Removed { key: lamp() })),
+            send(other, done(1, Ok(()))),
+        ]
+    );
+}
+
+#[test]
+fn calling_a_pushed_instance_fails_because_nobody_can_answer() {
+    let mut h = Harness::new();
+    let caller = h.connect("caller");
+    h.push(at(1), "phone cron", on(false));
+
+    let fx = h.send(at(2), caller, call(1, lamp(), None));
+    assert_eq!(
+        fx,
+        [send(caller, reply(1, Err(RemoteError::ProviderPushed)))]
+    );
 }

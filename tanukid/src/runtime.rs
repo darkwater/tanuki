@@ -10,7 +10,9 @@ use std::{
     time::Duration,
 };
 
-use tanuki_protocol::{CallId, ClientMessage, ClientName, ServerMessage, SessionId, Timestamp};
+use tanuki_protocol::{
+    CallId, ClientMessage, ClientName, InstanceKey, ServerMessage, SessionId, Timestamp, Value,
+};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -39,6 +41,12 @@ pub enum Input {
     },
     Disconnected {
         session: SessionId,
+    },
+    /// A provide without a session, e.g. from the HTTP endpoint.
+    Push {
+        key: InstanceKey,
+        client: ClientName,
+        properties: Value,
     },
     CallTimedOut {
         call: CallId,
@@ -83,6 +91,22 @@ impl CoreHandle {
     ) -> Result<(), CoreStopped> {
         self.inputs
             .send(Input::Message { session, message })
+            .await
+            .map_err(|_| CoreStopped)
+    }
+
+    pub async fn push(
+        &self,
+        key: InstanceKey,
+        client: ClientName,
+        properties: Value,
+    ) -> Result<(), CoreStopped> {
+        self.inputs
+            .send(Input::Push {
+                key,
+                client,
+                properties,
+            })
             .await
             .map_err(|_| CoreStopped)
     }
@@ -146,6 +170,14 @@ impl Runtime {
                 self.apply(now, fx);
             }
             Input::Disconnected { session } => self.end_session(now, session),
+            Input::Push {
+                key,
+                client,
+                properties,
+            } => {
+                self.core.push(now, key, client, properties, &mut fx);
+                self.apply(now, fx);
+            }
             Input::CallTimedOut { call } => {
                 self.core.call_timed_out(call, &mut fx);
                 self.apply(now, fx);

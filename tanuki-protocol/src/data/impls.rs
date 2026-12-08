@@ -1,8 +1,11 @@
 //! Built-in `Data` impls.
 //!
 //! - `u64`, `usize` and friends are deliberately missing (see the module docs).
-//! - Decoding is strict: floats only from `Float`, byte strings only from
-//!   `Bytes`.
+//! - Numbers are loose, because JSON doesn't tell `4` from `4.0`: a float
+//!   also decodes from an `Int`, and an integer type also from a `Float` that
+//!   is whole and in the type's range (`80.0` is `80`). `80.5` and
+//!   `300.0` for a `u8` are errors. The ID types stay strict (`Int` only).
+//!   Otherwise decoding is strict: byte strings only from `Bytes`.
 //! - `Vec<u8>` is `Bytes` through specialization; every other `Vec<T>` is a
 //!   `List`.
 //! - `Result<T, E>` follows the enum rule: `{"ok": ..}` / `{"err": ..}`.
@@ -86,6 +89,14 @@ macro_rules! int_impls {
                             ty: stringify!($ty),
                         })
                     }),
+                    Value::Float(found) => float_to_int(found).and_then(|whole| {
+                        Self::try_from(whole).map_err(|_| {
+                            DataError::new(DataErrorKind::OutOfRange {
+                                found: whole,
+                                ty: stringify!($ty),
+                            })
+                        })
+                    }),
                     other => Err(DataError::expected(ValueKind::Int, &other)),
                 }
             }
@@ -95,6 +106,20 @@ macro_rules! int_impls {
             }
         }
     )*};
+}
+
+/// The `i64` a float stands for, if it is finite, whole and fits. Anything
+/// else is reported as not being an int.
+fn float_to_int(float: f64) -> Result<i64, DataError> {
+    // -2^63 is exactly representable; 2^63 is the first float above `i64::MAX`.
+    const LOW: f64 = -9_223_372_036_854_775_808.0;
+    const HIGH: f64 = 9_223_372_036_854_775_808.0;
+    // `fract` isn't in `core`: in range, whole means the round trip is exact.
+    if (LOW..HIGH).contains(&float) && (float as i64) as f64 == float {
+        Ok(float as i64)
+    } else {
+        Err(DataError::expected(ValueKind::Int, &Value::Float(float)))
+    }
 }
 
 int_impls!(i8, i16, i32, i64, u8, u16, u32);
@@ -107,6 +132,7 @@ impl Data for f64 {
     fn from_value(value: Value) -> Result<Self, DataError> {
         match value {
             Value::Float(f) => Ok(f),
+            Value::Int(i) => Ok(i as f64),
             other => Err(DataError::expected(ValueKind::Float, &other)),
         }
     }

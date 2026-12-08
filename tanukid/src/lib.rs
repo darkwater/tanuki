@@ -6,13 +6,15 @@ use std::{future::Future, io, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot};
 
 pub mod core;
+pub mod http;
+pub mod json;
 pub mod runtime;
 pub mod ws;
 
 /// How long connections get to wind down after a shutdown signal. Provisional.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
-/// Serves the WebSocket on `listener` until the process ends.
+/// Serves the WebSocket and the HTTP push endpoint on `listener` until the process ends.
 pub async fn serve(
     listener: TcpListener,
     call_timeout: Duration,
@@ -30,7 +32,7 @@ pub async fn serve_with_shutdown(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     let (core, _task) = runtime::spawn(core::Core::new(call_timeout));
-    let router = ws::router(core, config);
+    let router = ws::router(core.clone(), config).merge(http::router(core));
     let (signalled, signal) = oneshot::channel::<()>();
     let server = axum::serve(listener, router).with_graceful_shutdown(async move {
         shutdown.await;

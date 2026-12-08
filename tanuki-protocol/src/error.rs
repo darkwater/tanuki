@@ -42,6 +42,8 @@ pub enum RemoteError {
     NotProvided,
     #[error("the provider is offline (since {since})")]
     ProviderOffline { since: Timestamp },
+    #[error("the instance was pushed without a session; nobody can answer")]
+    ProviderPushed,
     #[error("the provider disconnected before answering")]
     ProviderGone,
     #[error("the call timed out")]

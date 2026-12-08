@@ -537,11 +537,11 @@ a protocol decision.
 ```
 tanuki-protocol/    IDs, Value, Data, InstanceKey, Query/Selector, messages, errors, codec
 tanukid/            server library (core/: registry, calls, subscriptions; runtime; ws) + thin binary
-tanuki/             client facade: re-exports tanuki-protocol, tanuki-client and the macros (tanuki-interfaces once it exists)
+tanuki/             client facade: re-exports tanuki-protocol, tanuki-client and the macros
 tanuki-client-core/ sans-io client state machine (no_std + alloc)
 tanuki-client/      async layer, Tokio WebSocket transport, provide/serve, proxies, watch
 tanuki-macros/      #[derive(Data)] and #[tanuki::interface], re-exported by tanuki
-tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, ...)
+tanuki-interfaces/  the tanuki.* interfaces (battery so far), built on the facade (open: re-exporting them from it)
 ```
 
 ## Client library

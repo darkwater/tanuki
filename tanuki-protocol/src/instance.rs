@@ -55,6 +55,9 @@ pub enum Provider {
         client: ClientName,
         since: Timestamp,
     },
+    /// Set without a session (e.g. over HTTP); nobody can answer calls. When
+    /// it was pushed is the instance's `updated_at`.
+    Pushed { client: ClientName },
 }
 
 impl Provider {
@@ -62,7 +65,9 @@ impl Provider {
     #[must_use]
     pub fn client(&self) -> &ClientName {
         match self {
-            Self::Online { client, .. } | Self::Offline { client, .. } => client,
+            Self::Online { client, .. }
+            | Self::Offline { client, .. }
+            | Self::Pushed { client } => client,
         }
     }
 }
