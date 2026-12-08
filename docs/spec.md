@@ -267,7 +267,7 @@ convention.
   In the async layer a call gets `CallError::TooLarge` (a wire variant: a
   provider whose return value is too large sends `Err(TooLarge)` in its
   place), `provide_raw` / `watch_raw` return
-  `RequestError { Disconnected, TooLarge }`, and handle methods warn and drop.
+  `RequestError::TooLarge`, and handle methods warn and drop.
   Server-to-client frames aren't limited by the client (snapshots aggregate
   many instances). Large content (files over the clipboard) would need
   chunking or a side channel later.
@@ -591,7 +591,9 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   has a key parameter and `RawWatch` yields `Instances<Value, InstanceKey>`.
   Watching and providing can only fail by disconnecting (providing always
   takes over; the client allocates subscription IDs) or by exceeding the
-  frame limit, hence `RequestError { Disconnected, TooLarge }`.
+  frame limit, hence `RequestError { Disconnected, TooLarge, Rejected(OpError) }`;
+  `Rejected` covers an error answer the server isn't expected to give and is
+  logged as an error.
 - Properties or events that don't decode into the watcher's Rust type are
   logged and dropped: such an instance is treated as absent. The server is
   expected to check shapes eventually, which makes this rare.
