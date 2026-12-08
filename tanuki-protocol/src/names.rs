@@ -12,42 +12,51 @@ pub enum NameError {
     Empty,
     #[error("name contains an empty segment (leading, trailing or double `.`)")]
     EmptySegment,
-    /// Entity IDs use a-z, 0-9 and `-`; interface and method names a-z, 0-9
-    /// and `_` (method names are Rust identifiers). Segments are joined by `.`.
+    /// Entity IDs use letters, digits, `-` and `_`; interface and method
+    /// names lowercase letters, digits and `_` (method names are Rust
+    /// identifiers). Segments are joined by `.`.
     #[error("invalid character {0:?}")]
     InvalidCharacter(char),
 }
 
-/// `[a-z0-9]` plus `joiner` (`-` or `_`) within a word.
-fn validate_segment(segment: &str, joiner: char) -> Result<(), NameError> {
+/// A nonempty segment of characters that `allowed` accepts.
+fn validate_segment(segment: &str, allowed: fn(char) -> bool) -> Result<(), NameError> {
     if segment.is_empty() {
         return Err(NameError::EmptySegment);
     }
-    match segment
-        .chars()
-        .find(|&c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == joiner))
-    {
+    match segment.chars().find(|&c| !allowed(c)) {
         Some(c) => Err(NameError::InvalidCharacter(c)),
         None => Ok(()),
     }
 }
 
-fn validate_dotted(name: &str, joiner: char) -> Result<(), NameError> {
+fn validate_dotted(name: &str, allowed: fn(char) -> bool) -> Result<(), NameError> {
     if name.is_empty() {
         return Err(NameError::Empty);
     }
     name.split('.')
-        .try_for_each(|segment| validate_segment(segment, joiner))
+        .try_for_each(|segment| validate_segment(segment, allowed))
 }
 
-/// `[a-z0-9-]+` segments joined by `.`: `living-room.ceiling-lamp`.
+/// `[A-Za-z0-9_-]`
+fn entity_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// `[a-z0-9_]`
+fn identifier_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
+}
+
+/// `[A-Za-z0-9_-]+` segments joined by `.`: `living-room.ceiling-lamp`,
+/// `Office.Desk_Lamp`.
 fn validate_entity(name: &str) -> Result<(), NameError> {
-    validate_dotted(name, '-')
+    validate_dotted(name, entity_char)
 }
 
 /// `[a-z0-9_]+` segments joined by `.`: `tanuki.on_off`.
 fn validate_interface(name: &str) -> Result<(), NameError> {
-    validate_dotted(name, '_')
+    validate_dotted(name, identifier_char)
 }
 
 /// A single `[a-z0-9_]+` segment: `set_color`.
@@ -58,7 +67,7 @@ fn validate_method(name: &str) -> Result<(), NameError> {
     if let Some(c) = name.chars().find(|&c| c == '.') {
         return Err(NameError::InvalidCharacter(c));
     }
-    validate_segment(name, '_')
+    validate_segment(name, identifier_char)
 }
 
 /// Any nonempty text.
@@ -163,6 +172,25 @@ name_type!(
     validate_nonempty
 );
 
+impl EntityId {
+    /// The ID with case and `-`/`_` folded away: two different IDs with the
+    /// same lookalike (`Living-Room` and `living_room`) are probably meant to
+    /// be one entity, which the server warns about.
+    #[must_use]
+    pub fn lookalike(&self) -> String {
+        self.0
+            .chars()
+            .map(|c| {
+                if c == '-' {
+                    '_'
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
+            .collect()
+    }
+}
+
 impl InterfaceName {
     /// For `#[interface]`, which validates the name at compile time.
     #[doc(hidden)]
@@ -222,16 +250,19 @@ mod tests {
         assert_eq!("lamp.".parse::<EntityId>(), Err(NameError::EmptySegment));
         assert_eq!("a..b".parse::<EntityId>(), Err(NameError::EmptySegment));
         assert_eq!(
-            "Living-room".parse::<EntityId>(),
-            Err(NameError::InvalidCharacter('L'))
+            "living room".parse::<EntityId>(),
+            Err(NameError::InvalidCharacter(' '))
         );
     }
 
     #[test]
-    fn entity_ids_use_dashes_and_interface_names_underscores() {
+    fn entity_ids_allow_case_dashes_and_underscores_unlike_interface_names() {
+        for id in ["living-room", "living_room", "Living-Room.Desk_Lamp"] {
+            assert!(id.parse::<EntityId>().is_ok(), "{id}");
+        }
         assert_eq!(
-            "living_room".parse::<EntityId>(),
-            Err(NameError::InvalidCharacter('_'))
+            "Tanuki.on_off".parse::<InterfaceName>(),
+            Err(NameError::InvalidCharacter('T'))
         );
         assert_eq!(
             "tanuki.on-off".parse::<InterfaceName>(),
@@ -241,6 +272,14 @@ mod tests {
             "set-color".parse::<MethodName>(),
             Err(NameError::InvalidCharacter('-'))
         );
+    }
+
+    #[test]
+    fn lookalikes_fold_case_and_dashes() {
+        let lookalike = |id: &str| id.parse::<EntityId>().unwrap().lookalike();
+        assert_eq!(lookalike("Living-Room.Desk_Lamp"), "living_room.desk_lamp");
+        assert_eq!(lookalike("living_room.desk-lamp"), "living_room.desk_lamp");
+        assert_ne!(lookalike("living-room"), lookalike("livingroom"));
     }
 
     #[test]
@@ -260,7 +299,7 @@ mod tests {
 
     #[test]
     fn decoding_validates() {
-        let error = EntityId::from_value(crate::Value::from("Bad")).unwrap_err();
+        let error = EntityId::from_value(crate::Value::from("bad id")).unwrap_err();
         assert!(error.to_string().contains("invalid character"), "{error}");
     }
 }

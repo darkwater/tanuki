@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use tanuki_protocol::{
-    Instance, InstanceEntry, InstanceKey, OpError, Provider, Query, RemoteError, SessionId,
-    Timestamp, Value,
+    EntityId, Instance, InstanceEntry, InstanceKey, OpError, Provider, Query, RemoteError,
+    SessionId, Timestamp, Value,
 };
 use tracing::warn;
 
@@ -34,6 +34,21 @@ impl Registry {
         properties: Value,
     ) -> Provided {
         let mut displaced = None;
+        if !self
+            .instances
+            .keys()
+            .any(|known| known.entity == key.entity)
+        {
+            let lookalikes = self.lookalikes(&key.entity);
+            if !lookalikes.is_empty() {
+                let lookalikes = lookalikes
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                warn!(entity = %key.entity, %lookalikes, "new entity looks like existing ones (case or -/_ differ)");
+            }
+        }
         if let Some(previous) = self.instances.get(key) {
             if let Provider::Online { session: old, .. } = &previous.provider {
                 match &provider {
@@ -186,5 +201,58 @@ impl Registry {
     ) -> Result<&mut Instance, OpError> {
         self.check_provider(session, key)?;
         self.instances.get_mut(key).ok_or(OpError::NotProvider)
+    }
+
+    /// Other entities whose IDs differ from `entity` only in case or `-`/`_`.
+    pub fn lookalikes(&self, entity: &EntityId) -> Vec<EntityId> {
+        let lookalike = entity.lookalike();
+        let mut found: Vec<EntityId> = self
+            .instances
+            .keys()
+            .map(|key| &key.entity)
+            .filter(|other| *other != entity && other.lookalike() == lookalike)
+            .cloned()
+            .collect();
+        found.dedup();
+        found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tanuki_protocol::ClientName;
+
+    use super::*;
+
+    fn push(registry: &mut Registry, entity: &str, interface: &str) {
+        let key = InstanceKey {
+            entity: entity.parse().unwrap(),
+            interface: interface.parse().unwrap(),
+        };
+        let client: ClientName = "test".parse().unwrap();
+        registry.provide(
+            Timestamp::UNIX_EPOCH,
+            &key,
+            Provider::Pushed { client },
+            Value::Null,
+        );
+    }
+
+    #[test]
+    fn lookalikes_differ_only_in_case_and_dashes() {
+        let mut registry = Registry::default();
+        push(&mut registry, "living-room.lamp", "tanuki.on_off");
+        push(&mut registry, "living-room.lamp", "tanuki.light");
+        push(&mut registry, "Living_Room.Lamp", "tanuki.on_off");
+        push(&mut registry, "kitchen.lamp", "tanuki.on_off");
+
+        let lookalikes = registry.lookalikes(&"living_room.lamp".parse().unwrap());
+        let lookalikes: Vec<&str> = lookalikes.iter().map(EntityId::as_str).collect();
+        assert_eq!(lookalikes, ["Living_Room.Lamp", "living-room.lamp"]);
+        assert!(
+            registry
+                .lookalikes(&"kitchen.lamp".parse().unwrap())
+                .is_empty()
+        );
     }
 }

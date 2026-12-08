@@ -469,9 +469,12 @@ convention.
   Server-to-client frames aren't limited by the client (snapshots aggregate
   many instances). Large content (files over the clipboard) would need
   chunking or a side channel later.
-- Provisional ID syntax: `EntityId` is `[a-z0-9-]+` segments joined by `.`
-  (`living-room.ceiling-lamp`; the user prefers dashes, and one spelling per
-  name avoids `living_room` next to `living-room`). `InterfaceName` is
+- Provisional ID syntax: `EntityId` is `[A-Za-z0-9_-]+` segments joined by
+  `.` (`living-room.ceiling-lamp`, the user's preferred style, but case and
+  `_` are allowed too). IDs that differ only in case or `-`/`_`
+  (`EntityId::lookalike`) are probably meant to be one entity: the server
+  logs a warning when an instance appears for a new entity that looks like
+  an existing one. `InterfaceName` is
   `[a-z0-9_]+` segments joined by `.` (`tanuki.on_off`), `MethodName` one such
   segment (it is a Rust identifier). The dot is convention only for now.
   `ClientName` is any nonempty text (attribution only).

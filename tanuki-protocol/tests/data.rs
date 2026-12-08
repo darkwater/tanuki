@@ -382,7 +382,7 @@ fn maps_use_string_like_keys() {
         BTreeMap::<String, bool>::describe(),
         Type::Map(Box::new(Type::Bool))
     );
-    let err = BTreeMap::<EntityId, u8>::from_value(map([("Bad", 1.into())])).unwrap_err();
+    let err = BTreeMap::<EntityId, u8>::from_value(map([("bad id", 1.into())])).unwrap_err();
     assert!(matches!(err.kind, DataErrorKind::Name(_)), "{err}");
 }
 
@@ -392,7 +392,7 @@ fn names_validate_when_decoding() {
         "living-room.lamp".parse::<EntityId>().unwrap(),
         "living-room.lamp".into(),
     );
-    let err = EntityId::from_value("Bad".into()).unwrap_err();
+    let err = EntityId::from_value("bad id".into()).unwrap_err();
     assert!(err.to_string().contains("invalid character"), "{err}");
 }
 
