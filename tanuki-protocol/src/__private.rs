@@ -1,8 +1,15 @@
 //! Helpers for the code `#[derive(Data)]` generates. Not public API.
 
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{
+    collections::BTreeMap,
+    string::{String, ToString},
+    vec::Vec,
+};
 
-use crate::{Data, DataError, DataErrorKind, Field, PathSegment, Payload, Type, Value, Variant};
+use crate::{
+    Data, DataError, DataErrorKind, Field, InterfaceDescription, InterfaceName, MethodDescription,
+    MethodName, PathSegment, Payload, ProviderError, Type, Value, Variant,
+};
 
 pub fn map<const N: usize>(entries: [(&'static str, Value); N]) -> Value {
     Value::Map(
@@ -120,5 +127,44 @@ pub fn enum_type<const N: usize>(name: &str, variants: [Variant; N]) -> Type {
     Type::Enum {
         name: name.into(),
         variants: variants.into(),
+    }
+}
+
+// Arguments of method calls (`#[interface]`).
+
+/// Opens the argument map of a call; arguments decode like struct fields.
+pub fn arguments(args: Value) -> Result<BTreeMap<String, Value>, ProviderError> {
+    into_map(args).map_err(|e| ProviderError::InvalidArguments(e.to_string()))
+}
+
+/// Takes one argument out of the map, with [`field`]'s leniency for `Option`.
+pub fn argument<T: Data>(
+    arguments: &mut BTreeMap<String, Value>,
+    name: &'static str,
+) -> Result<T, ProviderError> {
+    field(arguments, name).map_err(|e| ProviderError::InvalidArguments(e.to_string()))
+}
+
+#[must_use]
+pub fn method_desc(name: &'static str, params: Vec<Field>, returns: Type) -> MethodDescription {
+    MethodDescription {
+        name: MethodName::from_static(name),
+        params,
+        returns,
+    }
+}
+
+#[must_use]
+pub fn interface_desc<const N: usize>(
+    name: &'static str,
+    properties: Type,
+    event: Option<Type>,
+    methods: [MethodDescription; N],
+) -> InterfaceDescription {
+    InterfaceDescription {
+        name: InterfaceName::from_static(name),
+        properties,
+        event,
+        methods: methods.into(),
     }
 }

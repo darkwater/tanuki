@@ -70,6 +70,9 @@ pub enum DataErrorKind {
     NotSingleEntry { len: usize },
     #[error("invalid name: {0}")]
     Name(#[from] NameError),
+    /// Decoding `!`: there is no value to decode into.
+    #[error("a value of the never type cannot exist")]
+    Never,
 }
 
 /// A decoding failure, with the path to the part of the value that failed

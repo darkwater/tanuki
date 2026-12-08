@@ -5,6 +5,7 @@
 //! `tokio` feature (on by default: [`connect`], [`connect_spawned`], the
 //! WebSocket transport) needs a Tokio runtime.
 
+mod callable;
 mod client;
 mod connection;
 mod error;
@@ -14,14 +15,14 @@ mod watch;
 #[cfg(feature = "tokio")]
 mod ws;
 
+pub use callable::{__private_client, Callable};
 pub use client::Client;
 pub use connection::Connection;
 pub use error::{CallError, ConnectionError, RequestError};
 pub use provided::{ProvidedState, RawProvided};
 pub use routes::Dispatch;
 pub use watch::{
-    Decode, Instance, Instances, Raw, RawUpdate, RawWatch, States, Update, WATCH_CAPACITY, Watch,
-    WatchEnded,
+    Decode, Instances, Raw, RawUpdate, RawWatch, States, Update, WATCH_CAPACITY, Watch, WatchEnded,
 };
 #[cfg(feature = "tokio")]
 pub use ws::{ConnectError, WebSocketError, WebSocketTransport, connect, connect_spawned};

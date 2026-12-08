@@ -1,6 +1,8 @@
 //! Derive macros for Tanuki. Use them through the `tanuki` crate, which also
 //! provides the runtime paths (`::tanuki::...`) the generated code refers to.
 
+mod interface;
+
 use heck::ToKebabCase;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -332,4 +334,15 @@ fn enum_body(name: &str, data: &syn::DataEnum) -> Result<Body> {
         from_value,
         describe: quote! { ::tanuki::__private::enum_type(#name, [#(#variant_descs),*]) },
     })
+}
+
+/// Declares an interface from an inline module holding a `Properties` struct,
+/// an optional `Event` enum and an optional `Methods` trait of `async fn`s
+/// with `&self`. See the spec's "Interfaces".
+///
+/// The module gets the derives, an `Interface` marker, a `Proxy` and the impls
+/// of `Interface`, `Properties`, `Serve` and `Callable`.
+#[proc_macro_attribute]
+pub fn interface(attr: TokenStream, item: TokenStream) -> TokenStream {
+    interface::expand(attr.into(), item.into()).into()
 }

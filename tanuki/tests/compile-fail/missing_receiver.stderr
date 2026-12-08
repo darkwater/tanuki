@@ -1,0 +1,5 @@
+error: interface methods need a `&self` receiver
+ --> tests/compile-fail/missing_receiver.rs:8:21
+  |
+8 |         async fn set(on: bool);
+  |                     ^^^^^^^^^^

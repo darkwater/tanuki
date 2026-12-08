@@ -150,6 +150,32 @@ name_type!(
     validate_nonempty
 );
 
+impl InterfaceName {
+    /// For `#[interface]`, which validates the name at compile time.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_static(name: &'static str) -> Self {
+        debug_assert!(
+            validate_dotted(name).is_ok(),
+            "invalid interface name {name:?}"
+        );
+        Self(name.into())
+    }
+}
+
+impl MethodName {
+    /// For `#[interface]`, which validates the name at compile time.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_static(name: &'static str) -> Self {
+        debug_assert!(
+            validate_single(name).is_ok(),
+            "invalid method name {name:?}"
+        );
+        Self(name.into())
+    }
+}
+
 /// Identifies one interface instance: an interface on an entity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Data)]
 pub struct InstanceKey {

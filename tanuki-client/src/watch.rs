@@ -15,7 +15,7 @@ use std::{
 use futures_util::Stream;
 use imbl::OrdMap;
 use tanuki_protocol::{
-    Change, EntityId, InstanceEntry, InstanceKey, Provider, Query, SubscriptionId, Timestamp, Value,
+    Change, EntityId, Instance, InstanceEntry, InstanceKey, Query, SubscriptionId, Value,
 };
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, warn};
@@ -67,14 +67,6 @@ impl Decode for Raw {
     fn event(&self, _key: &InstanceKey, value: Value) -> Option<Value> {
         Some(value)
     }
-}
-
-/// An interface instance as a watcher sees it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Instance<P> {
-    pub properties: P,
-    pub updated_at: Timestamp,
-    pub provider: Provider,
 }
 
 /// A set of instances. Cloning is O(1) and a change copies one path of the
@@ -269,9 +261,9 @@ impl<D: Decode> Fold<D> {
     fn decode(
         &self,
         key: &InstanceKey,
-        instance: tanuki_protocol::Instance,
+        instance: Instance,
     ) -> Option<Arc<Instance<D::Properties>>> {
-        let tanuki_protocol::Instance {
+        let Instance {
             properties,
             updated_at,
             provider,

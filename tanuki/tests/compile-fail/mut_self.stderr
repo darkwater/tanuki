@@ -1,0 +1,5 @@
+error: interface methods take `&self`, not another receiver
+ --> tests/compile-fail/mut_self.rs:8:22
+  |
+8 |         async fn set(&mut self, on: bool);
+  |                      ^^^^^^^^^

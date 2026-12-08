@@ -1,0 +1,5 @@
+error: invalid interface name "Tanuki.On-Off": invalid character 'T'; names use a-z, 0-9 and `_`, with `.` between segments
+ --> tests/compile-fail/invalid_interface_name.rs:1:21
+  |
+1 | #[tanuki::interface("Tanuki.On-Off")]
+  |                     ^^^^^^^^^^^^^^^

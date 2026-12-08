@@ -1,0 +1,5 @@
+error: an interface needs a `Properties` struct
+ --> tests/compile-fail/missing_properties.rs:2:9
+  |
+2 | pub mod lamp {
+  |         ^^^^

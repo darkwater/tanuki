@@ -37,6 +37,23 @@ impl Data for () {
     }
 }
 
+/// `!` has no values: it is the `Event` of an interface without events.
+impl Data for ! {
+    fn to_value(&self) -> Value {
+        match *self {}
+    }
+
+    fn from_value(_: Value) -> Result<Self, DataError> {
+        Err(DataError::new(DataErrorKind::Never))
+    }
+
+    /// An enum without variants. Never consulted: interface descriptions use
+    /// `event: None` instead of describing `!`.
+    fn describe() -> Type {
+        __private::enum_type("!", [])
+    }
+}
+
 impl Data for bool {
     fn to_value(&self) -> Value {
         Value::Bool(*self)

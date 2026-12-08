@@ -1,0 +1,5 @@
+error: interface methods must be `async fn`
+ --> tests/compile-fail/non_async_method.rs:8:9
+  |
+8 |         fn set(&self, on: bool);
+  |         ^^

@@ -94,7 +94,9 @@ convention.
   The macro re-emits the module with `#[derive(tanuki::Data, Clone, Debug,
   PartialEq)]` added to every struct and enum in it (more derives can be
   added by hand; generic code over `I: Interface` can rely on these), leaves
-  the `Methods` trait exactly as written, passes other items (`use`, `impl`,
+  the `Methods` trait as written (except for an added
+  `#[allow(async_fn_in_trait)]`: its `Send` advice doesn't apply, see
+  below), passes other items (`use`, `impl`,
   functions, constants) through unchanged, and adds:
 
   ```rust
@@ -495,7 +497,7 @@ a protocol decision.
 ```
 tanuki-protocol/    IDs, Value, Data, InstanceKey, Query/Selector, messages, errors, codec
 tanukid/            server library (core/: registry, calls, subscriptions; runtime; ws) + thin binary
-tanuki/             client facade: re-exports tanuki-client, the macro and tanuki-interfaces
+tanuki/             client facade: re-exports tanuki-protocol, tanuki-client and the macros (tanuki-interfaces once it exists)
 tanuki-client-core/ sans-io client state machine (no_std + alloc)
 tanuki-client/      async layer, Tokio WebSocket transport, provide/serve, proxies, watch
 tanuki-macros/      #[derive(Data)] and #[tanuki::interface], re-exported by tanuki
@@ -532,9 +534,15 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   brings it back by sending `Provide` for the same instance, keeping the
   implementation's dispatch route (a `tanuki-client-core` provide variant
   that keeps the table entry). While offline, `set` warns and drops.
-- The implementation needs its handle, which only exists once providing
-  succeeded. `provide` therefore takes a closure that receives the handle and
-  builds the implementation.
+- The implementation needs its handle, so `provide` takes a closure that
+  receives the handle and builds the implementation. The closure runs before
+  `Provide` is sent: the dispatch route holds the implementation from the
+  start, so a call arriving right after `Done` always finds it. Handle
+  methods called inside the closure queue behind the `Provide`. If providing
+  fails (disconnect, or the frame limit, checked before anything is sent),
+  the implementation is dropped. The handles thus exist briefly before the
+  server confirms; the alternative, filling an empty slot after `Done` and
+  making early calls wait for it, was rejected as more machinery.
 - One `provide` call can provide several interfaces on one entity, served by
   one implementation that implements each interface trait. The interfaces are
   inferred from a tuple of initial properties; the closure receives a matching
@@ -682,6 +690,9 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
         render(&lamps);
     }
     ```
+- `Instance<P = Value>` is one type in tanuki-protocol (properties,
+  `updated_at`, provider): untyped on the wire and in the server, typed in
+  watches.
 - `Instances<P>` is our own type, so its storage stays an implementation
   detail: an `imbl::OrdMap<EntityId, Arc<Instance<P>>>` (persistent map;
   cloning is O(1), a change copies one root-to-leaf path even while a

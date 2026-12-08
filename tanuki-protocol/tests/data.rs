@@ -461,3 +461,58 @@ fn describe_result() {
         }
     );
 }
+
+#[test]
+fn type_descriptions_follow_the_derive_mapping() {
+    let ty = Type::Struct {
+        name: "S".into(),
+        fields: vec![
+            field("a", Type::Option(Box::new(Type::Int)), true),
+            field(
+                "b",
+                Type::Enum {
+                    name: "E".into(),
+                    variants: vec![
+                        Variant {
+                            name: "plain".into(),
+                            payload: Payload::Unit,
+                        },
+                        Variant {
+                            name: "wrapped".into(),
+                            payload: Payload::Newtype(Type::List(Box::new(Type::Bytes))),
+                        },
+                        Variant {
+                            name: "braced".into(),
+                            payload: Payload::Struct(vec![field("x", Type::Value, false)]),
+                        },
+                    ],
+                },
+                false,
+            ),
+        ],
+    };
+    assert_eq!(Type::from_value(ty.to_value()).unwrap(), ty);
+    assert_eq!(Type::Int.to_value(), Value::from("int"));
+    assert_eq!(
+        Type::Map(Box::new(Type::Bool)).to_value(),
+        map([("map", "bool".into())])
+    );
+    // Recursive, so it says "anything" about itself.
+    assert_eq!(Type::describe(), Type::Value);
+    assert_eq!(Field::describe(), Type::Value);
+}
+
+#[test]
+fn never_has_no_values() {
+    assert_eq!(
+        <!>::from_value(Value::Null).unwrap_err().kind,
+        DataErrorKind::Never
+    );
+    assert_eq!(
+        <!>::describe(),
+        Type::Enum {
+            name: "!".into(),
+            variants: vec![]
+        }
+    );
+}

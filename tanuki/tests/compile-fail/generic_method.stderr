@@ -1,0 +1,5 @@
+error: interface methods can't have generics or where clauses
+ --> tests/compile-fail/generic_method.rs:8:21
+  |
+8 |         async fn set<T>(&self, on: T);
+  |                     ^^^

@@ -1,0 +1,24 @@
+[package]
+name = "tanuki"
+description = "Tanuki client facade: the protocol, the async client and the interface macros"
+edition.workspace = true
+version.workspace = true
+
+[features]
+default = ["tokio"]
+# `connect` / `connect_spawned` and the WebSocket transport of `tanuki-client`.
+tokio = ["tanuki-client/tokio"]
+
+[dependencies]
+tanuki-client = { path = "../tanuki-client", default-features = false }
+tanuki-macros = { path = "../tanuki-macros" }
+tanuki-protocol = { path = "../tanuki-protocol" }
+
+[dev-dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+tanukid = { path = "../tanukid" }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+trybuild = "1.0.126"
+
+[lints]
+workspace = true
