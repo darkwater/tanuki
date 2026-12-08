@@ -478,31 +478,64 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   ```
 - Watching comes in two layers, the second built on the first, plus an
   untyped `watch_raw(query)` for inspector-style tools:
-  - a typed stream of changes, close to the wire, for embedded use and
-    anything that wants every transition:
+  - a typed stream of changes, for anything where every change matters
+    (transitions, events, history). The watch keeps the current set
+    internally, so each change also carries the previous instance:
 
     ```rust
-    let mut lamps = client.watch::<on_off::Interface>(Selector::Any).await?;
-    while let Some(update) = lamps.next().await {
-        match update {
-            Update::Snapshot(instances) => ..,   // Vec<(EntityId, Instance<on_off::Properties>)>
-            Update::Changed(entity, instance) => ..,
-            Update::Removed(entity) => ..,
-            Update::Event(entity, event) => ..,  // I::Event
+    pub enum Update<I: Interface> {
+        Snapshot(Instances<I::Properties>),
+        Changed { entity: EntityId, old: Option<Arc<Instance<I::Properties>>>, new: Arc<Instance<I::Properties>> },
+        Removed { entity: EntityId, old: Arc<Instance<I::Properties>> },
+        Event   { entity: EntityId, event: I::Event },
+    }
+
+    let mut motion = client.watch::<motion::Interface>(Selector::Equals(hallway)).await?;
+    while let Some(update) = motion.next().await {
+        if let Update::Changed { old, new, .. } = update
+            && !old.is_some_and(|old| old.properties.detected)
+            && new.properties.detected
+        {
+            light.set(true).await?;
         }
     }
     ```
-  - a view of the current state that keeps itself up to date, like
-    `tokio::sync::watch`, for dashboards and automations; a slow consumer
-    skips intermediate states:
+
+    `old` is `None` when an instance appears. `Changed` also fires when
+    only the provider changes (e.g. going offline).
+  - `.states()` on it: a stream of full states, latest only, for anything
+    where only the current set matters (dashboards, combining queries with
+    stream combinators such as `combine_latest`). A slow consumer skips
+    intermediate states. Events aren't state and only appear in the change
+    stream.
 
     ```rust
-    let mut lamps = /* open: how the view is obtained from the stream */;
-    loop {
-        for (entity, lamp) in lamps.current().iter() { .. }  // BTreeMap<EntityId, Instance<P>>
-        lamps.changed().await?;
+    let mut lamps = client.watch::<on_off::Interface>(Selector::Any).await?.states();
+    while let Some(lamps) = lamps.next().await {   // Instances<on_off::Properties>
+        render(&lamps);
     }
     ```
+- `Instances<P>` is our own type, so its storage stays an implementation
+  detail: an `imbl::OrdMap<EntityId, Arc<Instance<P>>>` (persistent map;
+  cloning is O(1), a change copies one root-to-leaf path even while a
+  consumer holds older states). Unchanged properties are never cloned.
+
+  ```rust
+  impl<P> Instances<P> {
+      pub fn get(&self, entity: &EntityId) -> Option<&Arc<Instance<P>>>;
+      pub fn iter(&self) -> impl Iterator<Item = (&EntityId, &Arc<Instance<P>>)>;
+      pub fn len(&self) -> usize;
+  }
+  ```
+- Each watch has a bounded channel (provisional: 1024 updates). The
+  connection never waits on a consumer: a watch whose channel is full ends
+  with a `Lagged` error and is unsubscribed; everything else continues.
+  Dropping a watch unsubscribes it.
+- **Idea for later:** a type-level distinction between one entity and many.
+  The argument's type picks a shape (`&EntityId` → one, `Selector` → many)
+  that fixes the key and state types (`Option<Arc<Instance<P>>>` vs
+  `Instances<P>`), via a `Shape` trait with a GAT. Or simpler: a
+  `.single()` method on `Instances`.
 - Properties or events that don't decode into the watcher's Rust type are
   logged and dropped: such an instance is treated as absent. The server is
   expected to check shapes eventually, which makes this rare.
