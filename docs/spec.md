@@ -372,17 +372,34 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   1. a sans-io core: a synchronous state machine without sockets, tasks or
      timers (handshake state, ID allocation, matching answers to requests,
      protocol violations), driven by your own I/O, e.g. on embedded;
-  2. `Client::new(name, transport) -> (Client, Connection)`: the async layer
-     over any message transport, independent of the runtime; `Connection` is
-     a future you poll or spawn, and its output is why the connection ended;
+  2. `Client::new(name, transport) -> (Client, Connection<T>)`: the async
+     layer over any message transport, independent of the runtime.
+     `Connection<T>` is a future you poll or spawn, and its output is why the
+     connection ended;
   3. behind a `tokio` feature: `connect(url, name)` with a WebSocket
      transport, and a variant that spawns the connection itself.
 
   ```rust
   let (client, connection) = tanuki_client::connect(url, name).await?;
-  tokio::spawn(connection);   // Future<Output = Result<(), ConnectionError>>
-  let client = tanuki_client::connect_spawned(url, name).await?;
+  tokio::spawn(connection);   // Future<Output = Result<(), ConnectionError<WsError>>>
+  let client = tanuki_client::connect_spawned(url, name).await?;  // logs the cause
+  client.closed().await;      // () — any clone can learn *that* it ended
   ```
+
+- A transport is futures' `Stream<Item = Result<ServerMessage, E>> +
+  Sink<ClientMessage, Error = E>`: the WebSocket transport is
+  `tokio-tungstenite` with MessagePack mapped over it, a test transport is a
+  pair of channels, and `Stream::next` is cancel-safe inside the
+  connection's `select!`.
+- `ConnectionError<E>` is generic over the transport error, but only
+  `Connection<T>`'s output carries it. `Client` stores no cause, so no type
+  parameter spreads into `Client`, proxies, handles or generated code.
+  General rule: generics where they stay contained in one type, `dyn` or
+  boxing where they would leak into others.
+- Inside the async layer, the core sits in `Mutex<Option<ClientCore<..>>>`
+  (`None` once disconnected) and is never locked across an `.await`.
+  Requests are built under the lock and sent to the connection through a
+  channel; channels come from `tokio::sync`, which needs no Tokio runtime.
 
   `provide` keeps an `Arc` of the implementation to serve incoming calls and
   returns another to the caller, who is free to use the handles in it for
@@ -504,8 +521,8 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
 - `Disconnected` carries no cause: `CallError` lives in the `no_std` wire
   crate and must stay `Clone`/`Eq` and independent of the transport. The
   cause comes out exactly once, from whatever drives the connection: your own
-  loop with the sans-io core, the `Connection` future's output, or
-  `client.closed().await -> Arc<ConnectionError>` for the spawned variant.
+  loop with the sans-io core, or the `Connection` future's output (logged by
+  the spawned variant).
 
 ## Entity metadata
 
