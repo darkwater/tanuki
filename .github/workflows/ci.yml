@@ -1,0 +1,47 @@
+# The checks from the README. Plain shell steps plus actions/checkout and
+# actions/cache only, so the workflow also runs on Forgejo Actions.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the nightly, its components and targets.
+      - name: Install the pinned toolchain
+        run: |
+          command -v rustup || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" show active-toolchain || "$HOME/.cargo/bin/rustup" toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: no_std builds (riscv32imac)
+        run: |
+          cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknown-none-elf
+          cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
+      - name: Builds without default features
+        run: |
+          cargo build -p tanuki-client --no-default-features
+          cargo build -p tanuki --no-default-features
