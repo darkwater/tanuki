@@ -139,13 +139,13 @@ convention.
 
   ```rust
   pub enum Type {
-      Unit, Bool, Int, Float, String, Bytes,
+      Unit, Bool, Int, Float, String, Bytes, Timestamp, Duration,
       Option(Box<Type>), List(Box<Type>), Map(Box<Type>),   // Map: string keys
       Struct { name: String, fields: Vec<Field> },
       Enum { name: String, variants: Vec<Variant> },
       Value,                                                // anything
   }
-  pub struct Field { pub name: String, pub ty: Type }
+  pub struct Field { pub name: String, pub ty: Type, pub optional: bool }
   pub struct Variant { pub name: String, pub payload: Payload }
   pub enum Payload { Unit, Newtype(Type), Struct(Vec<Field>) }
   ```
@@ -172,12 +172,18 @@ convention.
   `Result<T, E>` follows the same enum rule: `{"ok": ..}` / `{"err": ..}`.
 - Decoding is lenient in exactly two ways: unknown fields are ignored and a
   missing `Option` field is `None`. Any other missing field is an error,
-  including `()`. An interface can thus gain an optional field without
+  including `()`, unless it is marked `#[data(default)]`, which decodes a
+  missing field as `Default::default()` (fields only, no container-level
+  default). `Field::optional` is set for both, so the inspector can show
+  what may be left out. An interface can thus gain an optional field without
   breaking old clients. Encoding always writes every field (`None` as `Null`).
 - Built-in impls: `bool`, `i8`..`i64`, `u8`..`u32`, `f32`, `f64`, `String`,
   `Vec<T>` (`Vec<u8>` as bytes), `Option`, `Box`, `Arc`, `BTreeMap` (and
   `HashMap` with std) with string-like keys, `Value`, our name and ID types
-  (strings, validated by `from_value`); `bytes::Bytes` behind a feature.
+  (strings, validated by `from_value`), `jiff::Timestamp`,
+  `jiff::SignedDuration` and `core::time::Duration` (negative durations are
+  rejected by `from_value`; one beyond `i64` seconds saturates in
+  `to_value`); `bytes::Bytes` behind a feature.
   `u64`, `usize` and `i128` don't implement `Data` (they don't fit `i64` or
   depend on the platform). `DataError` carries a path to the failing part
   (`.color.r: expected int, found string`).
@@ -297,11 +303,18 @@ convention.
   one answer: `Done` for registry operations, `Reply` for calls.
 - Subscription IDs are chosen by the client; a duplicate is an error.
 - Values are dynamic: `Null | Bool | Int(i64) | Float(f64) | String |
-  Bytes | List | Map<String, Value>`, a subset of MessagePack's model. Floats
-  may be NaN or infinite, as MessagePack allows; the JSON layer translates
-  them (to `null`). The subset can be widened (`u64`, non-string keys, ...)
-  when something needs it. **Open:** timestamps and durations as
-  MessagePack extension types (`Timestamp` as ext −1; `updated_at` too).
+  Bytes | Timestamp(jiff::Timestamp) | Duration(jiff::SignedDuration) |
+  List | Map<String, Value>`, a subset of MessagePack's model. Floats may be
+  NaN or infinite, as MessagePack allows; the JSON layer translates them (to
+  `null`). The subset can be widened (`u64`, non-string keys, ...) when
+  something needs it.
+- Timestamps are MessagePack's ext −1, in the smallest of its 32, 64 and
+  96-bit forms (`updated_at` too); ones outside jiff's range are a decode
+  error. Durations are ext 1 (negative numbers are reserved for the
+  MessagePack spec): 8 bytes of `i64` nanoseconds when they fit (about ±292
+  years), otherwise 12 bytes of `i64` seconds and `i32` nanoseconds with the
+  same sign; decoders accept both. Other extension types are a decode error.
+  The JSON layer writes timestamps as RFC 3339 strings.
 - The `Value` of an interface payload type is what its `Data` impl says
   (see Interfaces); `Vec<u8>` is `Bytes` by type. Serializing typed values
   straight into messages, skipping `Value`, is a pure optimisation for later
@@ -317,7 +330,7 @@ convention.
     with `Done` (for `Subscribe`, after its `Snapshot`).
   - MessagePack encodes structs as maps with field names and bytes as native
     binary.
-  - Call timeouts are given as `timeout_ms`.
+  - Call timeouts are a `Duration` (`timeout`).
   - Results are `{"ok": ...}` / `{"err": ...}`, like any `Data` enum.
 - **Deferred:** a partially supported JSON convenience layer over plain HTTP
   for the stateless half of the protocol (e.g. `GET /instances?..` for a
@@ -693,7 +706,9 @@ tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, 
   `Result<T, CallError>` to the caller, a method declaring a domain error `E`
   returns `Result<Result<T, E>, CallError>`.
 - `CallError` is one enum shared by the wire and the client library. Variants
-  only the client library produces are skipped by serde:
+  only the client library produces are skipped by serde. **Open:** `Data`
+  can't skip a variant (`to_value` is infallible), so this is being
+  revisited:
 
   ```rust
   enum CallError {
