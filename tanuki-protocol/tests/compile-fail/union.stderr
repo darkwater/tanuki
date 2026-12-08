@@ -1,0 +1,5 @@
+error: deriving `Data` on unions is not supported
+ --> tests/compile-fail/union.rs:5:1
+  |
+5 | union U {
+  | ^^^^^

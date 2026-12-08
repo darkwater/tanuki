@@ -5,12 +5,29 @@ use core::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::{Data, DataError, Type, Value};
+
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub u64);
+
+        /// IDs are opaque: `Int` by bit reinterpretation, a lossless bijection.
+        impl Data for $name {
+            fn to_value(&self) -> Value {
+                Value::Int(self.0 as i64)
+            }
+
+            fn from_value(value: Value) -> Result<Self, DataError> {
+                i64::from_value(value).map(|id| Self(id as u64))
+            }
+
+            fn describe() -> Type {
+                Type::Int
+            }
+        }
 
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

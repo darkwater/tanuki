@@ -1,0 +1,18 @@
+[package]
+name = "tanuki-macros"
+description = "Derive macros for Tanuki"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heck = "0.5.0"
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = "3.0.10"
+

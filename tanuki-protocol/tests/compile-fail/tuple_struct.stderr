@@ -1,0 +1,5 @@
+error: tuple structs need exactly one field to derive `Data`; use a braced struct instead
+ --> tests/compile-fail/tuple_struct.rs:5:12
+  |
+5 | struct Pair(u8, u8);
+  |            ^^^^^^^^

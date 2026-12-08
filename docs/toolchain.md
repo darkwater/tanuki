@@ -18,4 +18,10 @@
 
 ## Unstable features
 
-None enabled yet. (`!` is stable as of Rust 1.100.)
+- `min_specialization` (in `tanuki-protocol`): `Vec<u8>` implements `Data` as
+  bytes while every other `Vec<T>` is a list, which needs one impl to
+  specialize the other. Tracking issue:
+  [rust-lang/rust#31844](https://github.com/rust-lang/rust/issues/31844).
+  Verified on the pinned nightly, including the `riscv32imac` `no_std` build.
+
+(`!` is stable as of Rust 1.100.)

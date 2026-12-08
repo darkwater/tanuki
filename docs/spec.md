@@ -447,7 +447,7 @@ tanukid/            server library (core/: registry, calls, subscriptions; runti
 tanuki/             client facade: re-exports tanuki-client, the macro and tanuki-interfaces
 tanuki-client-core/ sans-io client state machine (no_std + alloc)
 tanuki-client/      async layer, Tokio WebSocket transport, provide/serve, proxies, watch
-tanuki-macros/      #[tanuki::interface], re-exported by tanuki
+tanuki-macros/      #[derive(Data)] and #[tanuki::interface], re-exported by tanuki
 tanuki-interfaces/  the tanuki.* interfaces (on_off, light, buttons, clipboard, ...)
 ```
 

@@ -1,0 +1,5 @@
+error: another variant is also named "http-get" on the wire
+ --> tests/compile-fail/duplicate_variant.rs:6:5
+  |
+6 |     HTTPGet,
+  |     ^^^^^^^

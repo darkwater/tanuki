@@ -10,40 +10,68 @@ use serde::{
     ser::{SerializeMap, SerializeSeq},
 };
 
-/// A finite `f64`. NaN and infinities are rejected, so every stored value can be re-encoded
-/// faithfully.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-pub struct FiniteF64(f64);
-
-impl FiniteF64 {
-    pub fn new(value: f64) -> Result<Self, NonFiniteFloat> {
-        if value.is_finite() {
-            Ok(Self(value))
-        } else {
-            Err(NonFiniteFloat)
-        }
-    }
-
-    #[must_use]
-    pub const fn get(self) -> f64 {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("floats must be finite")]
-pub struct NonFiniteFloat;
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
     Bool(bool),
     Int(i64),
-    Float(FiniteF64),
+    Float(f64),
     String(String),
     Bytes(Vec<u8>),
     List(Vec<Value>),
     Map(BTreeMap<String, Value>),
+    Timestamp(jiff::Timestamp),
+    Duration(jiff::SignedDuration),
+}
+
+/// The kind of a [`Value`], for error messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueKind {
+    Null,
+    Bool,
+    Int,
+    Float,
+    String,
+    Bytes,
+    List,
+    Map,
+    Timestamp,
+    Duration,
+}
+
+impl fmt::Display for ValueKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Null => "null",
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::String => "string",
+            Self::Bytes => "bytes",
+            Self::List => "list",
+            Self::Map => "map",
+            Self::Timestamp => "timestamp",
+            Self::Duration => "duration",
+        })
+    }
+}
+
+impl Value {
+    #[must_use]
+    pub fn kind(&self) -> ValueKind {
+        match self {
+            Self::Null => ValueKind::Null,
+            Self::Bool(_) => ValueKind::Bool,
+            Self::Int(_) => ValueKind::Int,
+            Self::Float(_) => ValueKind::Float,
+            Self::String(_) => ValueKind::String,
+            Self::Bytes(_) => ValueKind::Bytes,
+            Self::List(_) => ValueKind::List,
+            Self::Map(_) => ValueKind::Map,
+            Self::Timestamp(_) => ValueKind::Timestamp,
+            Self::Duration(_) => ValueKind::Duration,
+        }
+    }
 }
 
 impl From<bool> for Value {
@@ -82,7 +110,7 @@ impl Serialize for Value {
             Self::Null => serializer.serialize_unit(),
             Self::Bool(value) => serializer.serialize_bool(*value),
             Self::Int(value) => serializer.serialize_i64(*value),
-            Self::Float(value) => serializer.serialize_f64(value.get()),
+            Self::Float(value) => serializer.serialize_f64(*value),
             Self::String(value) => serializer.serialize_str(value),
             Self::Bytes(bytes) => serializer.serialize_bytes(bytes),
             Self::List(values) => {
@@ -92,6 +120,10 @@ impl Serialize for Value {
                 }
                 seq.end()
             }
+            // Phase 2 replaces serde with Data; the wire codec will encode these natively.
+            Self::Timestamp(_) | Self::Duration(_) => Err(serde::ser::Error::custom(
+                "timestamps and durations are not supported through serde",
+            )),
             Self::Map(entries) => {
                 let mut map = serializer.serialize_map(Some(entries.len()))?;
                 for (key, value) in entries {
@@ -145,7 +177,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
-        FiniteF64::new(value).map(Value::Float).map_err(E::custom)
+        Ok(Value::Float(value))
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
@@ -200,8 +232,8 @@ mod tests {
             ("null", Value::Null),
             ("on", true.into()),
             ("level", 72.into()),
-            ("brightness", Value::Float(FiniteF64::new(0.75).unwrap())),
-            ("whole_float", Value::Float(FiniteF64::new(1.0).unwrap())),
+            ("brightness", Value::Float(0.75)),
+            ("whole_float", Value::Float(1.0)),
             ("name", "desk".into()),
             ("image", Value::Bytes(vec![0, 1, 254, 255])),
             ("list", Value::List(vec![1.into(), "two".into()])),
@@ -223,7 +255,7 @@ mod tests {
     fn messagepack_keeps_integers_and_whole_floats_apart() {
         let encoded = rmp_serde::to_vec(&Value::Int(1)).unwrap();
         assert_eq!(encoded, [0x01]);
-        let encoded = rmp_serde::to_vec(&Value::Float(FiniteF64::new(1.0).unwrap())).unwrap();
+        let encoded = rmp_serde::to_vec(&Value::Float(1.0)).unwrap();
         assert_eq!(encoded[0], 0xcb, "float 64");
     }
 
@@ -234,11 +266,19 @@ mod tests {
     }
 
     #[test]
-    fn messagepack_rejects_nonfinite_floats() {
-        for float in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    fn messagepack_accepts_nonfinite_floats() {
+        for float in [f64::INFINITY, f64::NEG_INFINITY] {
             let bytes = rmp_serde::to_vec(&float).unwrap();
-            assert!(rmp_serde::from_slice::<Value>(&bytes).is_err());
+            assert_eq!(
+                rmp_serde::from_slice::<Value>(&bytes).unwrap(),
+                Value::Float(float)
+            );
         }
+        let bytes = rmp_serde::to_vec(&f64::NAN).unwrap();
+        let Value::Float(nan) = rmp_serde::from_slice::<Value>(&bytes).unwrap() else {
+            panic!("not a float");
+        };
+        assert!(nan.is_nan());
     }
 
     #[test]

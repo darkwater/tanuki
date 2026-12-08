@@ -24,11 +24,13 @@ impl ValueDeserializer<'_> {
             Value::Null => Unexpected::Unit,
             Value::Bool(v) => Unexpected::Bool(*v),
             Value::Int(v) => Unexpected::Signed(*v),
-            Value::Float(v) => Unexpected::Float(v.get()),
+            Value::Float(v) => Unexpected::Float(*v),
             Value::String(v) => Unexpected::Str(v),
             Value::Bytes(v) => Unexpected::Bytes(v),
             Value::List(_) => Unexpected::Seq,
             Value::Map(_) => Unexpected::Map,
+            Value::Timestamp(_) => Unexpected::Other("timestamp"),
+            Value::Duration(_) => Unexpected::Other("duration"),
         }
     }
 }
@@ -66,10 +68,15 @@ impl<'de> de::Deserializer<'de> for ValueDeserializer<'de> {
             Value::Null => visitor.visit_unit(),
             Value::Bool(v) => visitor.visit_bool(*v),
             Value::Int(v) => visitor.visit_i64(*v),
-            Value::Float(v) => visitor.visit_f64(v.get()),
+            Value::Float(v) => visitor.visit_f64(*v),
             Value::String(v) => visitor.visit_borrowed_str(v),
             Value::Bytes(v) => visitor.visit_borrowed_bytes(v),
             Value::List(items) => visit_list(items, visitor),
+            // Phase 2 replaces serde with Data.
+            Value::Timestamp(_) | Value::Duration(_) => Err(de::Error::invalid_type(
+                self.unexpected(),
+                &"a serde-representable value",
+            )),
             Value::Map(entries) => {
                 let mut map = MapDeserializer::new(
                     entries

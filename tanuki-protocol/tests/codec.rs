@@ -75,7 +75,7 @@ fn sample_value() -> Value {
             Value::Null,
             Value::Bool(true),
             Value::Int(-5),
-            Value::Float(FiniteF64::new(2.5).unwrap()),
+            Value::Float(2.5),
         ]),
     );
     map.insert("bytes".to_string(), Value::Bytes(vec![1, 2, 3]));
@@ -297,12 +297,12 @@ fn floats_stay_floats() {
     );
     assert_eq!(
         decode::<Value>(&encode_messagepack(&1.0f64).unwrap()),
-        Value::Float(FiniteF64::new(1.0).unwrap())
+        Value::Float(1.0)
     );
     let nan = encode_messagepack(&f64::NAN).unwrap();
-    assert!(decode_messagepack::<Value>(&nan).is_err());
+    assert!(matches!(decode::<Value>(&nan), Value::Float(f) if f.is_nan()));
     let inf = encode_messagepack(&f64::INFINITY).unwrap();
-    assert!(decode_messagepack::<Value>(&inf).is_err());
+    assert_eq!(decode::<Value>(&inf), Value::Float(f64::INFINITY));
 }
 
 #[test]

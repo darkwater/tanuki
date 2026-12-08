@@ -1,0 +1,11 @@
+error: unknown `data` attribute; expected `default`
+ --> tests/compile-fail/bad_attribute.rs:6:12
+  |
+6 |     #[data(rename = "x")]
+  |            ^^^^^^
+
+error: `#[data(..)]` is only supported on fields of braced structs and variants, not on containers
+  --> tests/compile-fail/bad_attribute.rs:11:1
+   |
+11 | #[data(default)]
+   | ^^^^^^^^^^^^^^^^

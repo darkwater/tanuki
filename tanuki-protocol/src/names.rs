@@ -5,6 +5,8 @@ use core::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::{Data, DataError, DataErrorKind, MapKey, Type, Value};
+
 /// Why a string is not a valid name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NameError {
@@ -98,6 +100,31 @@ macro_rules! name_type {
         impl Serialize for $name {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 serializer.serialize_str(&self.0)
+            }
+        }
+
+        impl Data for $name {
+            fn to_value(&self) -> Value {
+                Value::String(self.0.clone())
+            }
+
+            fn from_value(value: Value) -> Result<Self, DataError> {
+                Self::try_from(String::from_value(value)?)
+                    .map_err(|e| DataError::new(DataErrorKind::Name(e)))
+            }
+
+            fn describe() -> Type {
+                Type::String
+            }
+        }
+
+        impl MapKey for $name {
+            fn to_key(&self) -> String {
+                self.0.clone()
+            }
+
+            fn from_key(key: String) -> Result<Self, DataError> {
+                Self::from_value(Value::String(key))
             }
         }
 

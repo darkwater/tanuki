@@ -12,7 +12,7 @@ use core::fmt::Display;
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{NonFiniteFloat, Value};
+use crate::Value;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PayloadError {
@@ -22,8 +22,6 @@ pub enum PayloadError {
     Message(String),
     #[error("integer exceeds the signed 64-bit runtime range")]
     IntegerOverflow,
-    #[error(transparent)]
-    Float(#[from] NonFiniteFloat),
     #[error("map keys must be strings")]
     MapKey,
 }

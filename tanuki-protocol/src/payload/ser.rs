@@ -9,7 +9,7 @@ use alloc::{
 use serde::ser::{self, Serialize};
 
 use super::PayloadError;
-use crate::{FiniteF64, Value};
+use crate::Value;
 
 /// Serializes into a [`Value`]. Not human-readable, like `rmp_serde`.
 pub(super) struct ValueSerializer;
@@ -82,7 +82,7 @@ impl ser::Serializer for ValueSerializer {
         self.serialize_f64(v.into())
     }
     fn serialize_f64(self, v: f64) -> Result<Value, PayloadError> {
-        Ok(Value::Float(FiniteF64::new(v)?))
+        Ok(Value::Float(v))
     }
     fn serialize_char(self, v: char) -> Result<Value, PayloadError> {
         Ok(Value::String(v.to_string()))

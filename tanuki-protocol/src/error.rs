@@ -46,25 +46,3 @@ pub enum CallError {
     #[error("the connection to the server was lost")]
     Disconnected,
 }
-
-#[cfg(all(test, feature = "std"))]
-mod tests {
-    use super::*;
-    use crate::to_value;
-
-    #[test]
-    fn disconnected_never_appears_on_the_wire() {
-        assert!(to_value(&CallError::Disconnected).is_err());
-        assert!(to_value(&CallError::Timeout).is_ok());
-    }
-
-    #[test]
-    fn too_large_is_a_wire_variant() {
-        let value = to_value(&CallError::TooLarge).unwrap();
-        assert_eq!(value, crate::Value::from("too_large"));
-        assert_eq!(
-            crate::from_value::<CallError>(&value).unwrap(),
-            CallError::TooLarge
-        );
-    }
-}

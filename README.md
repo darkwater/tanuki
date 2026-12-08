@@ -25,6 +25,7 @@ the decisions so far.
 - `tanuki-client/` — async client: `Client` and the `Connection` future over any
   byte-frame transport, raw calls, providing and watches (`watch_raw`, with
   `.states()`), and (feature `tokio`) the WebSocket `connect`
+- `tanuki-macros/` — proc macros: `#[derive(Data)]`
 - `tanukid/` — server daemon: a synchronous core plus its owning task and the
   WebSocket layer
 
