@@ -2,13 +2,37 @@
 
 use std::collections::HashMap;
 
-use tanuki_protocol::{CallId, RequestId, SessionId};
+use tanuki_protocol::{CallId, ClientName, RequestId, SessionId};
 use tracing::debug;
+
+use super::Ticket;
+
+/// Who waits for a call's answer: a session, or a caller without one (e.g.
+/// over HTTP), the analog of `Provider::Pushed`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Caller {
+    Session {
+        session: SessionId,
+        request: RequestId,
+    },
+    Sessionless {
+        ticket: Ticket,
+        client: ClientName,
+    },
+}
+
+impl Caller {
+    fn session(&self) -> Option<SessionId> {
+        match self {
+            Self::Session { session, .. } => Some(*session),
+            Self::Sessionless { .. } => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct PendingCall {
-    pub caller: SessionId,
-    pub request: RequestId,
+    pub caller: Caller,
     pub provider: SessionId,
 }
 
@@ -19,17 +43,10 @@ pub struct Calls {
 }
 
 impl Calls {
-    pub fn start(&mut self, caller: SessionId, request: RequestId, provider: SessionId) -> CallId {
+    pub fn start(&mut self, caller: Caller, provider: SessionId) -> CallId {
         self.next += 1;
         let call = CallId(self.next);
-        self.pending.insert(
-            call,
-            PendingCall {
-                caller,
-                request,
-                provider,
-            },
-        );
+        self.pending.insert(call, PendingCall { caller, provider });
         call
     }
 
@@ -58,18 +75,20 @@ impl Calls {
     }
 
     /// Removes every call the session was caller or provider of. Returns the
-    /// ones whose caller is another session and still needs an answer, in
-    /// call order.
+    /// ones whose caller is someone else (another session or a sessionless
+    /// caller) and still needs an answer, in call order.
     pub fn session_ended(&mut self, session: SessionId) -> Vec<PendingCall> {
         let mut ended: Vec<_> = self
             .pending
-            .extract_if(|_, pending| pending.caller == session || pending.provider == session)
+            .extract_if(|_, pending| {
+                pending.caller.session() == Some(session) || pending.provider == session
+            })
             .collect();
         ended.sort_by_key(|(call, _)| *call);
         ended
             .into_iter()
             .filter_map(|(call, pending)| {
-                if pending.caller == session {
+                if pending.caller.session() == Some(session) {
                     debug!(%call, %session, "caller ended; pending call dropped");
                     None
                 } else {

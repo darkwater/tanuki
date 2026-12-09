@@ -333,6 +333,22 @@ convention.
   marking the instance offline or removing it doesn't fail the call; the
   provider's session ending does (`ProviderGone`). If the caller disconnects,
   its pending calls are dropped and late returns are logged and ignored.
+- A caller is a session or sessionless (an HTTP call), the analog of
+  `Provider::Pushed` on the provider side. The sessionless caller isn't
+  modelled as a short-lived session, so that sessions can become observable
+  later without HTTP calls showing up as sessions. It keeps its client name:
+
+  ```rust
+  enum Caller {
+      Session     { session: SessionId, request: RequestId },  // answered with Reply
+      Sessionless { ticket: Ticket, client: ClientName },      // answered with Effect::Answer
+  }
+  struct PendingCall { caller: Caller, provider: SessionId }
+  ```
+
+  It follows the same rules (timeout, `ProviderGone`). A sessionless caller
+  that goes away isn't noticed until its answer is due; the answer is then
+  dropped (logged).
 - The server enforces call timeouts. The caller may give a timeout per call;
   otherwise a server default applies (provisional: 30 s). On expiry the
   caller gets `Timeout` and the pending call is dropped; a late return is
@@ -441,12 +457,26 @@ convention.
   `Value` → JSON is the reverse of the push mapping: numbers as numbers
   (NaN and infinity as `null`), bytes as `{"$bytes": "<base64>"}`,
   timestamps as RFC 3339 strings, durations as seconds (a float number).
-- **Deferred:** the rest of the JSON convenience layer over plain HTTP, for
-  the stateless half of the protocol (e.g. `POST /call`), with bytes as
-  `{"$bytes": "<base64>"}` and an error
-  for anything else JSON can't express. Providing with methods and
-  subscribing need a session and stay on the WebSocket. Also deferred: a
-  `tanuki` CLI that prints traffic as JSON.
+- Calling over HTTP, as a sessionless caller (see Method calls):
+
+  ```sh
+  curl -X POST http://tanuki:5167/entities/tv/tanuki.volume/set_level \
+       -H 'tanuki-client: desk script' -H 'content-type: application/json' \
+       -d '{"level": 20}'
+  ```
+
+  The body is the argument map as JSON, by the push mapping; an empty body
+  is `{}` and needs no content type. The client name is given as for a push
+  (required). An optional `timeout` query parameter gives seconds
+  (`?timeout=2.5`); otherwise the server default applies. The return value
+  is `200` with JSON (`null` for `()`, a domain `Result` as `{"ok": ..}` /
+  `{"err": ..}`). A call failing outside the method is a status with a
+  plain-text reason: `NotProvided`, `UnknownMethod` `404`;
+  `InvalidArguments` `400`; `ProviderOffline`, `ProviderPushed` `503`;
+  `ProviderGone`, `TooLarge` `502`; `Timeout` `504`. A bad name, timeout,
+  JSON or client name is `400`, another content type `415`.
+- **Deferred:** a `tanuki` CLI that prints traffic as JSON. Providing with
+  methods and subscribing need a session and stay on the WebSocket.
 - The MessagePack codec works without std, because the sans-io client core
   (also used on embedded) encodes and decodes frames. Server and clients use
   the same codec. It's self-contained and can be swapped later. It is our own
@@ -518,17 +548,22 @@ enum ServerMessage {
   enum Effect {
       Send { to: SessionId, message: ServerMessage },
       ArmTimeout { call: CallId, after: Duration },
+      Answer { ticket: Ticket, result: Result<Value, RemoteError> },  // to a sessionless caller
   }
   impl Core {
       fn connect(&mut self, client: ClientName) -> SessionId;
       fn handle(&mut self, now: Timestamp, session: SessionId, msg: ClientMessage, fx: &mut Vec<Effect>);
+      fn push(&mut self, now: Timestamp, key: InstanceKey, client: ClientName, properties: Value, fx: &mut Vec<Effect>);
+      fn call_sessionless(&mut self, call: SessionlessCall, fx: &mut Vec<Effect>);  // ticket, client, key, method, args, timeout
       fn disconnect(&mut self, now: Timestamp, session: SessionId, fx: &mut Vec<Effect>);
       fn call_timed_out(&mut self, call: CallId, fx: &mut Vec<Effect>);
   }
   ```
 - One task owns the `Core`. Connection tasks forward everything into its
   single input channel (connect, message, disconnect; spawned timers send call
-  timeouts) and receive messages through their own bounded outbox. Inputs are
+  timeouts) and receive messages through their own bounded outbox. HTTP
+  requests send push, read and call inputs; the task picks a call's ticket
+  and keeps its oneshot reply until the `Answer`. Inputs are
   handled one at a time, which gives ordering and gap-free snapshots. A full
   outbox disconnects that slow client. A timeout for a finished call is
   ignored.

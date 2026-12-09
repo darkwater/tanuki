@@ -36,7 +36,7 @@ the decisions so far.
 - `tanuki-inspector/` — egui inspector (entities, interfaces, properties; read-only),
   native and in the browser
 - `tanukid/` — server daemon: a synchronous core plus its owning task, the
-  WebSocket layer and the HTTP push endpoint
+  WebSocket layer and the HTTP endpoints (push, call, read)
 
 Interfaces are declared with `#[tanuki::interface]` (traits, descriptions,
 `Serve` and proxies are generated) and used through the typed client layer:
@@ -80,6 +80,18 @@ header or the `client` query parameter, the body is JSON (`{"$bytes":
 curl -X PUT http://127.0.0.1:5167/entities/phone/tanuki.battery \
   -H 'tanuki-client: phone cron' -H 'content-type: application/json' \
   -d '{"level": 80}'
+```
+
+It can call a method the same way: the body is the argument map (leave it out
+for none), `?timeout=` gives seconds, and the return value comes back as JSON
+with `200`. A call that fails outside the method is `404` (no instance or
+method), `400` (bad arguments), `503` (offline or pushed), `502` (provider
+failed) or `504` (timeout), with a plain-text reason:
+
+```sh
+curl -X POST http://127.0.0.1:5167/entities/tv/tanuki.volume/set_level \
+  -H 'tanuki-client: desk script' -H 'content-type: application/json' \
+  -d '{"level": 20}'
 ```
 
 The inspector connects to `wss://tanuki.fbk.red/ws` by default. Natively, give

@@ -6,7 +6,7 @@ use tanuki_protocol::{
     SubscriptionId, Timestamp, Value,
 };
 
-use super::{Core, DEFAULT_CALL_TIMEOUT, Effect};
+use super::{Core, DEFAULT_CALL_TIMEOUT, Effect, SessionlessCall, Ticket};
 
 fn at(seconds: i64) -> Timestamp {
     Timestamp::from_second(1_796_644_800 + seconds).unwrap()
@@ -1087,4 +1087,116 @@ fn calling_a_pushed_instance_fails_because_nobody_can_answer() {
         fx,
         [send(caller, reply(1, Err(RemoteError::ProviderPushed)))]
     );
+}
+
+fn ticket(n: u64) -> Ticket {
+    Ticket(n)
+}
+
+fn sessionless(n: u64, timeout: Option<Duration>) -> SessionlessCall {
+    SessionlessCall {
+        ticket: ticket(n),
+        client: client("script"),
+        key: lamp(),
+        method: "set".parse().unwrap(),
+        args: on(true),
+        timeout,
+    }
+}
+
+fn answer(n: u64, result: Result<Value, RemoteError>) -> Effect {
+    Effect::Answer {
+        ticket: ticket(n),
+        result,
+    }
+}
+
+impl Harness {
+    fn call_sessionless(&mut self, call: SessionlessCall) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        self.core.call_sessionless(call, &mut fx);
+        fx
+    }
+}
+
+#[test]
+fn a_sessionless_call_of_an_unprovided_or_offline_instance_is_answered_at_once() {
+    let mut h = Harness::new();
+    let fx = h.call_sessionless(sessionless(1, None));
+    assert_eq!(fx, [answer(1, Err(RemoteError::NotProvided))]);
+
+    let hue = h.connect("hue");
+    h.send(at(1), hue, provide(1, lamp(), on(false)));
+    h.send(at(4), hue, set_offline(2, lamp()));
+    let fx = h.call_sessionless(sessionless(2, None));
+    assert_eq!(
+        fx,
+        [answer(
+            2,
+            Err(RemoteError::ProviderOffline { since: at(4) })
+        )]
+    );
+}
+
+#[test]
+fn a_sessionless_call_invokes_the_provider_and_its_return_is_answered() {
+    let mut h = Harness::new();
+    let hue = h.connect("hue");
+    h.send(at(1), hue, provide(1, lamp(), on(false)));
+
+    let fx = h.call_sessionless(sessionless(5, Some(Duration::from_secs(2))));
+    let id = invoked(&fx, hue);
+    assert_eq!(
+        fx,
+        [
+            send(
+                hue,
+                ServerMessage::Invoke {
+                    call: id,
+                    key: lamp(),
+                    method: "set".parse().unwrap(),
+                    args: on(true),
+                }
+            ),
+            Effect::ArmTimeout {
+                call: id,
+                after: Duration::from_secs(2)
+            },
+        ]
+    );
+
+    let fx = h.send(at(2), hue, ret(id, Err(ProviderError::UnknownMethod)));
+    assert_eq!(fx, [answer(5, Err(RemoteError::UnknownMethod))]);
+    assert!(h.send(at(3), hue, ret(id, Ok(Value::Null))).is_empty());
+}
+
+#[test]
+fn a_sessionless_call_times_out_or_fails_when_the_provider_goes() {
+    let mut h = Harness::new();
+    let hue = h.connect("hue");
+    h.send(at(1), hue, provide(1, lamp(), on(false)));
+
+    let first = invoked(&h.call_sessionless(sessionless(1, None)), hue);
+    assert_eq!(h.timed_out(first), [answer(1, Err(RemoteError::Timeout))]);
+    assert!(h.timed_out(first).is_empty());
+
+    h.call_sessionless(sessionless(2, None));
+    let fx = h.disconnect(at(9), hue);
+    assert!(
+        fx.contains(&answer(2, Err(RemoteError::ProviderGone))),
+        "{fx:?}"
+    );
+}
+
+#[test]
+fn a_session_ending_keeps_the_sessionless_calls_it_did_not_provide() {
+    let mut h = Harness::new();
+    let hue = h.connect("hue");
+    let bystander = h.connect("bystander");
+    h.send(at(1), hue, provide(1, lamp(), on(false)));
+    let id = invoked(&h.call_sessionless(sessionless(3, None)), hue);
+
+    assert!(h.disconnect(at(2), bystander).is_empty());
+    let fx = h.send(at(3), hue, ret(id, Ok(on(true))));
+    assert_eq!(fx, [answer(3, Ok(on(true)))]);
 }

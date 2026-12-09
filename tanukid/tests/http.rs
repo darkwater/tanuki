@@ -5,8 +5,8 @@ use std::{net::SocketAddr, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use tanuki_protocol::{
-    Change, ClientMessage, Handshake, Instance, InstanceKey, Provider, Query, RequestId,
-    ServerMessage, SubscriptionId, Value, decode_messagepack, encode_messagepack,
+    CallId, Change, ClientMessage, Handshake, Instance, InstanceKey, Provider, ProviderError,
+    Query, RequestId, ServerMessage, SubscriptionId, Value, decode_messagepack, encode_messagepack,
 };
 use tanukid::ws::Config;
 use tokio::{
@@ -493,4 +493,262 @@ async fn reads_are_json_and_bad_names_are_400() {
         "{}",
         response.body
     );
+}
+
+const LAMP_SET: &str = "/entities/lamp/tanuki.on_off/set";
+
+/// A provider of `lamp tanuki.on_off` over the WebSocket that answers calls
+/// by hand.
+struct LampProvider {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+}
+
+impl LampProvider {
+    async fn start(address: SocketAddr) -> Self {
+        let mut socket = connect_async(format!("ws://{address}/ws")).await.unwrap().0;
+        let hello = Handshake::Hello {
+            client: "lamp-driver".parse().unwrap(),
+        };
+        socket
+            .send(Message::Binary(encode_messagepack(&hello).unwrap().into()))
+            .await
+            .unwrap();
+        let mut provider = Self { socket };
+        assert!(matches!(
+            provider.recv().await,
+            ServerMessage::Welcome { .. }
+        ));
+        provider
+            .send(&ClientMessage::Provide {
+                request: RequestId(1),
+                key: InstanceKey {
+                    entity: "lamp".parse().unwrap(),
+                    interface: "tanuki.on_off".parse().unwrap(),
+                },
+                properties: map([("on", Value::Bool(true))]),
+            })
+            .await;
+        assert!(matches!(provider.recv().await, ServerMessage::Done { .. }));
+        provider
+    }
+
+    async fn send(&mut self, message: &ClientMessage) {
+        self.socket
+            .send(Message::Binary(encode_messagepack(message).unwrap().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn recv(&mut self) -> ServerMessage {
+        loop {
+            let frame = timeout(WAIT, self.socket.next())
+                .await
+                .expect("timed out waiting for a message")
+                .expect("connection ended")
+                .expect("socket error");
+            match frame {
+                Message::Binary(bytes) => return decode_messagepack(&bytes).unwrap(),
+                Message::Ping(_) | Message::Pong(_) => {}
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    }
+
+    /// Waits for an `Invoke` and returns its call, method and arguments.
+    async fn invoked(&mut self) -> (CallId, String, Value) {
+        match self.recv().await {
+            ServerMessage::Invoke {
+                call, method, args, ..
+            } => (call, method.to_string(), args),
+            other => panic!("expected an Invoke, got {other:?}"),
+        }
+    }
+
+    async fn ret(&mut self, call: CallId, result: Result<Value, ProviderError>) {
+        self.send(&ClientMessage::Return { call, result }).await;
+    }
+}
+
+/// Starts a call over HTTP in the background.
+fn call_with(
+    address: SocketAddr,
+    target: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> tokio::task::JoinHandle<Response> {
+    let target = target.to_owned();
+    let mut all: Vec<(String, String)> = vec![("tanuki-client".into(), "desk script".into())];
+    if !body.is_empty() {
+        all.push(("content-type".into(), "application/json".into()));
+    }
+    all.extend(headers.iter().map(|(n, v)| ((*n).into(), (*v).into())));
+    let body = body.to_owned();
+    tokio::spawn(async move {
+        let headers: Vec<(&str, &str)> =
+            all.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        request(address, "POST", &target, &headers, body.as_bytes()).await
+    })
+}
+
+async fn finished(call: tokio::task::JoinHandle<Response>) -> Response {
+    timeout(WAIT, call).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_call_is_forwarded_and_the_return_value_is_200_json() {
+    let address = start().await;
+    let mut lamp = LampProvider::start(address).await;
+
+    let call = call_with(address, LAMP_SET, &[], r#"{"on": false}"#);
+    let (id, method, args) = lamp.invoked().await;
+    assert_eq!(method, "set");
+    assert_eq!(args, map([("on", Value::Bool(false))]));
+    lamp.ret(id, Ok(map([("ok", Value::Int(3))]))).await;
+
+    let response = finished(call).await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert!(
+        response
+            .head
+            .to_lowercase()
+            .contains("content-type: application/json")
+    );
+    assert_eq!(parse(&response), serde_json::json!({"ok": 3}));
+}
+
+#[tokio::test]
+async fn an_empty_body_is_an_empty_argument_map_and_unit_is_null() {
+    let address = start().await;
+    let mut lamp = LampProvider::start(address).await;
+
+    let call = call_with(address, "/entities/lamp/tanuki.on_off/toggle", &[], "");
+    let (id, method, args) = lamp.invoked().await;
+    assert_eq!(method, "toggle");
+    assert_eq!(args, Value::Map(Default::default()));
+    lamp.ret(id, Ok(Value::Null)).await;
+
+    let response = finished(call).await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(parse(&response), serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn provider_errors_map_to_404_and_400() {
+    let address = start().await;
+    let mut lamp = LampProvider::start(address).await;
+
+    for (error, status) in [
+        (ProviderError::UnknownMethod, 404),
+        (ProviderError::InvalidArguments("missing on".into()), 400),
+        (ProviderError::TooLarge, 502),
+    ] {
+        let call = call_with(address, LAMP_SET, &[], "{}");
+        let (id, ..) = lamp.invoked().await;
+        lamp.ret(id, Err(error)).await;
+        let response = finished(call).await;
+        assert_eq!(response.status, status, "{}", response.body);
+        assert!(!response.body.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn calls_nobody_can_answer_are_404_or_503() {
+    let address = start().await;
+
+    let response = finished(call_with(address, LAMP_SET, &[], "{}")).await;
+    assert_eq!(response.status, 404, "{}", response.body);
+
+    let response = finished(call_with(
+        address,
+        "/entities/phone/tanuki.battery/set",
+        &[],
+        "{}",
+    ))
+    .await;
+    assert_eq!(response.status, 404, "{}", response.body);
+    let pushed = push_with(
+        address,
+        TARGET,
+        &[("tanuki-client", "cron")],
+        r#"{"level": 5}"#,
+    )
+    .await;
+    assert_eq!(pushed.status, 204);
+    let response = finished(call_with(
+        address,
+        "/entities/phone/tanuki.battery/set",
+        &[],
+        "{}",
+    ))
+    .await;
+    assert_eq!(response.status, 503, "{}", response.body);
+    assert!(response.body.contains("pushed"), "{}", response.body);
+
+    let lamp = LampProvider::start(address).await;
+    drop(lamp);
+    // The server notices the closed socket; then the instance is offline.
+    let mut status = 0;
+    for _ in 0..50 {
+        status = finished(call_with(address, LAMP_SET, &[], "{}"))
+            .await
+            .status;
+        if status == 503 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(status, 503);
+}
+
+#[tokio::test]
+async fn a_call_times_out_with_504_and_a_provider_leaving_is_502() {
+    let address = start().await;
+    let mut lamp = LampProvider::start(address).await;
+
+    let call = call_with(address, &format!("{LAMP_SET}?timeout=0.1"), &[], "{}");
+    lamp.invoked().await;
+    let response = finished(call).await;
+    assert_eq!(response.status, 504, "{}", response.body);
+
+    let call = call_with(address, LAMP_SET, &[], "{}");
+    lamp.invoked().await;
+    drop(lamp);
+    let response = finished(call).await;
+    assert_eq!(response.status, 502, "{}", response.body);
+}
+
+#[tokio::test]
+async fn bad_call_requests_are_400_or_415() {
+    let address = start().await;
+    let _lamp = LampProvider::start(address).await;
+
+    let no_client = request(address, "POST", LAMP_SET, &[], b"").await;
+    assert_eq!(no_client.status, 400);
+    assert!(no_client.body.contains("client"), "{}", no_client.body);
+
+    for (target, needle) in [
+        (format!("{LAMP_SET}?timeout=soon"), "timeout"),
+        (format!("{LAMP_SET}?timeout=-1"), "timeout"),
+        (
+            "/entities/lamp/tanuki.on_off/Not-A-Method".into(),
+            "invalid method",
+        ),
+    ] {
+        let response = finished(call_with(address, &target, &[], "{}")).await;
+        assert_eq!(response.status, 400, "{target}: {}", response.body);
+        assert!(response.body.contains(needle), "{}", response.body);
+    }
+
+    let response = finished(call_with(address, LAMP_SET, &[], "{nope")).await;
+    assert_eq!(response.status, 400);
+
+    let response = request(
+        address,
+        "POST",
+        LAMP_SET,
+        &[("tanuki-client", "x"), ("content-type", "text/plain")],
+        b"on",
+    )
+    .await;
+    assert_eq!(response.status, 415);
 }

@@ -6,12 +6,16 @@
 use std::{collections::HashMap, time::Duration};
 
 use tanuki_protocol::{
-    CallId, Change, ClientMessage, ClientName, Instance, InstanceEntry, InstanceKey, OpError,
-    Provider, Query, RemoteError, RequestId, ServerMessage, SessionId, Timestamp, Value,
+    CallId, Change, ClientMessage, ClientName, Instance, InstanceEntry, InstanceKey, MethodName,
+    OpError, Provider, Query, RemoteError, RequestId, ServerMessage, SessionId, Timestamp, Value,
 };
 use tracing::{debug, warn};
 
-use self::{calls::Calls, registry::Registry, subscriptions::Subscriptions};
+use self::{
+    calls::{Caller, Calls},
+    registry::Registry,
+    subscriptions::Subscriptions,
+};
 
 mod calls;
 mod registry;
@@ -32,6 +36,27 @@ pub enum Effect {
     },
     /// Call [`Core::call_timed_out`] after this long.
     ArmTimeout { call: CallId, after: Duration },
+    /// The answer to a [sessionless call](Core::call_sessionless).
+    Answer {
+        ticket: Ticket,
+        result: Result<Value, RemoteError>,
+    },
+}
+
+/// Matches a sessionless call to its answer. Chosen by the owner of the
+/// [`Core`]; unique among its sessionless calls that haven't been answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Ticket(pub u64);
+
+/// A call without a session, e.g. over HTTP.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionlessCall {
+    pub ticket: Ticket,
+    pub client: ClientName,
+    pub key: InstanceKey,
+    pub method: MethodName,
+    pub args: Value,
+    pub timeout: Option<Duration>,
 }
 
 #[derive(Debug)]
@@ -137,45 +162,13 @@ impl Core {
                 method,
                 args,
                 timeout,
-            } => match self.registry.provider_for_call(&key) {
-                Err(error) => {
-                    send(
-                        fx,
-                        session,
-                        ServerMessage::Reply {
-                            request,
-                            result: Err(error),
-                        },
-                    );
-                }
-                Ok(provider) => {
-                    let call = self.calls.start(session, request, provider);
-                    send(
-                        fx,
-                        provider,
-                        ServerMessage::Invoke {
-                            call,
-                            key,
-                            method,
-                            args,
-                        },
-                    );
-                    fx.push(Effect::ArmTimeout {
-                        call,
-                        after: timeout.unwrap_or(self.default_call_timeout),
-                    });
-                }
-            },
+            } => {
+                let caller = Caller::Session { session, request };
+                self.call(fx, caller, key, method, args, timeout);
+            }
             ClientMessage::Return { call, result } => {
                 if let Some(pending) = self.calls.finish(call, session) {
-                    send(
-                        fx,
-                        pending.caller,
-                        ServerMessage::Reply {
-                            request: pending.request,
-                            result: result.map_err(RemoteError::from),
-                        },
-                    );
+                    answer(fx, pending.caller, result.map_err(RemoteError::from));
                 }
             }
             ClientMessage::Subscribe {
@@ -227,6 +220,55 @@ impl Core {
         self.provide(now, fx, key, Provider::Pushed { client }, properties);
     }
 
+    /// A call without a session (an HTTP call). It behaves like a session's
+    /// call, but its answer comes as [`Effect::Answer`] with its ticket.
+    pub fn call_sessionless(&mut self, call: SessionlessCall, fx: &mut Vec<Effect>) {
+        let SessionlessCall {
+            ticket,
+            client,
+            key,
+            method,
+            args,
+            timeout,
+        } = call;
+        debug!(%key, %method, %client, ?ticket, "sessionless call");
+        let caller = Caller::Sessionless { ticket, client };
+        self.call(fx, caller, key, method, args, timeout);
+    }
+
+    /// Forwards a call to the instance's online provider, or answers at once
+    /// when there is none.
+    fn call(
+        &mut self,
+        fx: &mut Vec<Effect>,
+        caller: Caller,
+        key: InstanceKey,
+        method: MethodName,
+        args: Value,
+        timeout: Option<Duration>,
+    ) {
+        match self.registry.provider_for_call(&key) {
+            Err(error) => answer(fx, caller, Err(error)),
+            Ok(provider) => {
+                let call = self.calls.start(caller, provider);
+                send(
+                    fx,
+                    provider,
+                    ServerMessage::Invoke {
+                        call,
+                        key,
+                        method,
+                        args,
+                    },
+                );
+                fx.push(Effect::ArmTimeout {
+                    call,
+                    after: timeout.unwrap_or(self.default_call_timeout),
+                });
+            }
+        }
+    }
+
     /// Stores the instance and announces it, revoking a displaced session.
     fn provide(
         &mut self,
@@ -269,14 +311,7 @@ impl Core {
             self.notify(fx, Change::Instance { key, instance });
         }
         for pending in self.calls.session_ended(session) {
-            send(
-                fx,
-                pending.caller,
-                ServerMessage::Reply {
-                    request: pending.request,
-                    result: Err(RemoteError::ProviderGone),
-                },
-            );
+            answer(fx, pending.caller, Err(RemoteError::ProviderGone));
         }
     }
 
@@ -284,14 +319,7 @@ impl Core {
     /// already finished.
     pub fn call_timed_out(&mut self, call: CallId, fx: &mut Vec<Effect>) {
         if let Some(pending) = self.calls.timed_out(call) {
-            send(
-                fx,
-                pending.caller,
-                ServerMessage::Reply {
-                    request: pending.request,
-                    result: Err(RemoteError::Timeout),
-                },
-            );
+            answer(fx, pending.caller, Err(RemoteError::Timeout));
         }
     }
 
@@ -324,6 +352,16 @@ impl Core {
             }
             Err(error) => done(fx, session, request, Err(error)),
         }
+    }
+}
+
+/// Answers a caller: a `Reply` to a session, or an [`Effect::Answer`].
+fn answer(fx: &mut Vec<Effect>, caller: Caller, result: Result<Value, RemoteError>) {
+    match caller {
+        Caller::Session { session, request } => {
+            send(fx, session, ServerMessage::Reply { request, result });
+        }
+        Caller::Sessionless { ticket, .. } => fx.push(Effect::Answer { ticket, result }),
     }
 }
 

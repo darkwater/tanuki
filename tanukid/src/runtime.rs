@@ -11,8 +11,8 @@ use std::{
 };
 
 use tanuki_protocol::{
-    CallId, ClientMessage, ClientName, InstanceEntry, InstanceKey, Query, ServerMessage, SessionId,
-    Timestamp, Value,
+    CallId, ClientMessage, ClientName, InstanceEntry, InstanceKey, MethodName, Query, RemoteError,
+    ServerMessage, SessionId, Timestamp, Value,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -20,7 +20,7 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
-use crate::core::{Core, Effect};
+use crate::core::{Core, Effect, SessionlessCall, Ticket};
 
 /// Capacity of the input channel. Provisional.
 pub const INPUT_CAPACITY: usize = 1024;
@@ -53,6 +53,17 @@ pub enum Input {
     Read {
         query: Query,
         reply: oneshot::Sender<Vec<InstanceEntry>>,
+    },
+    /// A call without a session, e.g. from the HTTP endpoint. A requester
+    /// that goes away isn't noticed until the answer is due (a return, the
+    /// provider leaving or the timeout); the answer is then dropped.
+    Call {
+        client: ClientName,
+        key: InstanceKey,
+        method: MethodName,
+        args: Value,
+        timeout: Option<Duration>,
+        reply: oneshot::Sender<Result<Value, RemoteError>>,
     },
     CallTimedOut {
         call: CallId,
@@ -127,6 +138,31 @@ impl CoreHandle {
         answer.await.map_err(|_| CoreStopped)
     }
 
+    /// Calls a method without a session; the answer is what a session's
+    /// `Reply` would carry.
+    pub async fn call(
+        &self,
+        client: ClientName,
+        key: InstanceKey,
+        method: MethodName,
+        args: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Result<Value, RemoteError>, CoreStopped> {
+        let (reply, answer) = oneshot::channel();
+        self.inputs
+            .send(Input::Call {
+                client,
+                key,
+                method,
+                args,
+                timeout,
+                reply,
+            })
+            .await
+            .map_err(|_| CoreStopped)?;
+        answer.await.map_err(|_| CoreStopped)
+    }
+
     pub async fn disconnected(&self, session: SessionId) -> Result<(), CoreStopped> {
         self.inputs
             .send(Input::Disconnected { session })
@@ -142,6 +178,8 @@ pub fn spawn(core: Core) -> (CoreHandle, JoinHandle<()>) {
     let runtime = Runtime {
         core,
         outboxes: HashMap::new(),
+        answers: HashMap::new(),
+        next_ticket: 0,
         timers: inputs.downgrade(),
     };
     let task = tokio::spawn(runtime.run(receiver));
@@ -151,6 +189,9 @@ pub fn spawn(core: Core) -> (CoreHandle, JoinHandle<()>) {
 struct Runtime {
     core: Core,
     outboxes: HashMap<SessionId, mpsc::Sender<ServerMessage>>,
+    /// Requesters waiting for the answer to a sessionless call.
+    answers: HashMap<Ticket, oneshot::Sender<Result<Value, RemoteError>>>,
+    next_ticket: u64,
     /// Weak, so that timers don't keep the run loop alive.
     timers: mpsc::WeakSender<Input>,
 }
@@ -198,6 +239,28 @@ impl Runtime {
                 // The requester may have gone away.
                 let _ = reply.send(self.core.read(&query));
             }
+            Input::Call {
+                client,
+                key,
+                method,
+                args,
+                timeout,
+                reply,
+            } => {
+                self.next_ticket += 1;
+                let ticket = Ticket(self.next_ticket);
+                self.answers.insert(ticket, reply);
+                let call = SessionlessCall {
+                    ticket,
+                    client,
+                    key,
+                    method,
+                    args,
+                    timeout,
+                };
+                self.core.call_sessionless(call, &mut fx);
+                self.apply(now, fx);
+            }
             Input::CallTimedOut { call } => {
                 self.core.call_timed_out(call, &mut fx);
                 self.apply(now, fx);
@@ -239,6 +302,15 @@ impl Runtime {
                     }
                 }
                 Effect::ArmTimeout { call, after } => self.arm_timeout(call, after),
+                Effect::Answer { ticket, result } => {
+                    let Some(reply) = self.answers.remove(&ticket) else {
+                        warn!(?ticket, "answer for an unknown sessionless call dropped");
+                        continue;
+                    };
+                    if reply.send(result).is_err() {
+                        debug!(?ticket, "sessionless caller went away; answer dropped");
+                    }
+                }
             }
         }
     }
