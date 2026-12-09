@@ -18,9 +18,9 @@
   trails upstream, and code reached from `tanuki` must build on it. The client
   stack builds on `esp` 1.97.0.0 (rustc 1.97.0-nightly, 2026-07-08) and
   later; for `!`, which became stable in 1.100, see `never_type` below.
-  Firmware built with `esp` 1.100.0.0 and esp-hal 1.2.3 hung before `main`
-  on an ESP32 (v1.1, LilyGO T3) while 1.97 worked, so that board stays on an
-  older `esp` for now. CI can't check any of this; build it by hand after
+  Firmware built with `esp` 1.99.0.0 or 1.100.0.0 and esp-hal 1.2.3 hung
+  before `main` on an ESP32 (v1.1, LilyGO T3) while 1.97.0.0 worked, so that
+  board stays on `esp` 1.97 for now. CI can't check any of this; build it by hand after
   changes to the client stack:
 
   ```sh

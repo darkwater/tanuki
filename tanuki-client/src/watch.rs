@@ -14,7 +14,7 @@ use core::{
     task::{Context, Poll, ready},
 };
 
-use async_channel::{Receiver, Sender, TryRecvError, TrySendError};
+use async_channel::{Receiver, Sender, TryRecvError};
 use futures_channel::oneshot;
 use futures_util::Stream;
 use tanuki_protocol::{
@@ -286,21 +286,22 @@ impl Subscription {
             debug!(%id, "ignoring a message for a subscription that is ending");
             return Push::Ignored;
         };
-        match channel.try_send(message) {
-            Ok(()) => Push::Delivered,
-            Err(TrySendError::Full(_)) => {
-                warn!(%id, capacity = WATCH_CAPACITY, "a watch isn't consumed fast enough; ending it");
-                self.lagged.store(true, Ordering::SeqCst);
-                // Closes the channel: the watch drains it, then ends.
-                *sender = None;
-                Push::Lagged
-            }
-            Err(TrySendError::Closed(_)) => {
-                debug!(%id, "ignoring a message for a dropped watch");
-                *sender = None;
-                Push::Ignored
-            }
+        // The channel is unbounded (a bounded one allocates its whole capacity up front, too
+        // much for embedded targets), so the capacity is enforced here.
+        if channel.len() >= WATCH_CAPACITY && !channel.is_closed() {
+            warn!(%id, capacity = WATCH_CAPACITY, "a watch isn't consumed fast enough; ending it");
+            self.lagged.store(true, Ordering::SeqCst);
+            // Closes the channel: the watch drains it, then ends.
+            *sender = None;
+            return Push::Lagged;
         }
+        if channel.try_send(message).is_ok() {
+            return Push::Delivered;
+        }
+        // Unbounded: sending only fails once the watch is dropped.
+        debug!(%id, "ignoring a message for a dropped watch");
+        *sender = None;
+        Push::Ignored
     }
 }
 
@@ -563,7 +564,7 @@ impl Client {
     }
 
     async fn watch_with<D: Decode>(&self, query: Query) -> Result<Watch<D>, RequestError> {
-        let (sender, receiver) = async_channel::bounded(WATCH_CAPACITY);
+        let (sender, receiver) = async_channel::unbounded();
         let lagged = Arc::new(AtomicBool::new(false));
         let subscription = Subscription::new(sender, lagged.clone());
         let (route, answer) = oneshot::channel();
