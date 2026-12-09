@@ -1,0 +1,43 @@
+# The Tanuki server as a system service, installed by the tanukid Arch package
+# (built by .forgejo/workflows/package.yml). nginx proxies tanuki.fbk.red
+# (HTTPS and WebSocket upgrades) to it.
+#
+#   sudo systemctl enable --now tanukid
+#   journalctl -u tanukid -f
+#
+# Change the address in a drop-in (sudo systemctl edit tanukid):
+#   [Service]
+#   Environment=TANUKI_LISTEN=0.0.0.0:5167
+#
+# The registry is in memory: a restart forgets every instance, and connected
+# clients don't reconnect yet (supervised providers restart and provide again).
+
+[Unit]
+Description=Tanuki server
+Documentation=https://github.com/darkwater/tanuki
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/tanukid
+# Only nginx reaches it; it does TLS and the public name.
+Environment=TANUKI_LISTEN=127.0.0.1:5167
+Environment=RUST_LOG=info
+
+# tanukid shuts down gracefully on Ctrl-C (SIGINT); SIGTERM would kill it
+# without closing connections.
+KillSignal=SIGINT
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+
+# Stateless: no files, no home.
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

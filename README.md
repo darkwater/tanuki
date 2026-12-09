@@ -99,9 +99,21 @@ cd tanuki-inspector && trunk serve    # http://127.0.0.1:8080, connects to the d
 
 ## Deploy
 
-`contrib/systemd/tanukid.service` runs the server as a systemd user service
-from the checkout, listening on `127.0.0.1:5167` behind a reverse proxy; the
-install steps are at the top of the file.
+The server ships as the `tanukid` Arch package in the Fubuki registry
+(`fubuki`, group `extras`; x86_64 and aarch64), built and published by Forgejo
+Actions on git.dark.red (`.forgejo/workflows/package.yml`) on every push to
+`master`, with a UTC timestamp version. It installs `/usr/bin/tanukid` and the
+system unit `packaging/tanukid.service`, which listens on `127.0.0.1:5167`
+behind a reverse proxy as a dynamic user:
+
+```sh
+sudo pacman -Syu tanukid
+sudo systemctl enable --now tanukid
+journalctl -u tanukid -f
+```
+
+Upgrading the package doesn't restart the service: `sudo systemctl restart
+tanukid` (the registry is in memory, so providers provide again).
 
 ## Checks
 

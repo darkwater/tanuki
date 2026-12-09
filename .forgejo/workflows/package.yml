@@ -1,0 +1,62 @@
+# Builds the tanukid Arch package and publishes it to the Fubuki registry
+# (fubuki/extras), like provider-dlna. Development, CI and the web inspector
+# live on GitHub (.github/workflows); Forgejo only reads this directory, so
+# it runs nothing else.
+name: Check and publish Arch package
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: sinon
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check pinned Rust toolchain
+        run: rustup show active-toolchain
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked -p tanukid --all-targets -- -D warnings
+      - run: cargo test --locked -p tanukid
+
+  build:
+    needs: check
+    runs-on: sinon
+    strategy:
+      matrix:
+        target:
+          - triple: x86_64-unknown-linux-gnu
+            arch: x86_64
+            source: /dev/null
+          - triple: aarch64-unknown-linux-gnu
+            arch: aarch64
+            source: /cross-aarch64.sh
+    name: Package for ${{ matrix.target.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate version
+        id: version
+        run: echo "value=$(date -u +'%Y.%m.%d.%H.%M.%S')" >> "$GITHUB_OUTPUT"
+      - name: Build binary and assemble package tree
+        run: |
+          source ${{ matrix.target.source }}
+          cargo build --locked --release -p tanukid --target ${{ matrix.target.triple }}
+          install -Dm755 target/${{ matrix.target.triple }}/release/tanukid pkg/usr/bin/tanukid
+          install -Dm644 packaging/tanukid.service pkg/usr/lib/systemd/system/tanukid.service
+          install -Dm644 README.md pkg/usr/share/doc/tanukid/README.md
+          install -Dm644 docs/spec.md pkg/usr/share/doc/tanukid/spec.md
+      - name: Build and publish Arch package
+        uses: https://git.dark.red/actions/build-arch-package@fb5680ceef731805e00932a9f9aa47b2f4d834ab
+        env:
+          CARCH: ${{ matrix.target.arch }}
+        with:
+          owner: fubuki
+          group: extras
+          architecture: ${{ matrix.target.arch }}
+          static_file_tree: ./pkg/
+          package_name: tanukid
+          package_version: ${{ steps.version.outputs.value }}
+          description: "Tanuki server"
+          depends: glibc gcc-libs systemd
+          token: ${{ secrets.PACKAGE_TOKEN }}
