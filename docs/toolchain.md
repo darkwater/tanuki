@@ -15,10 +15,13 @@
 
 - Xtensa ESP32s (the original ESP32, S2, S3) need the esp-rs fork of Rust,
   installed with `espup` as the `esp` toolchain, not the pinned nightly. It
-  trails upstream: `esp` 1.100.0.0 (rustc 1.100.0-nightly, 2026-11-16) is
-  the first that builds the client stack (`!` became stable in 1.100), so
-  code reached from `tanuki` must stay within what 1.100 offers. CI can't
-  check this; build it by hand after changes to the client stack:
+  trails upstream, and code reached from `tanuki` must build on it. The client
+  stack builds on `esp` 1.97.0.0 (rustc 1.97.0-nightly, 2026-07-08) and
+  later; for `!`, which became stable in 1.100, see `never_type` below.
+  Firmware built with `esp` 1.100.0.0 and esp-hal 1.2.3 hung before `main`
+  on an ESP32 (v1.1, LilyGO T3) while 1.97 worked, so that board stays on an
+  older `esp` for now. CI can't check any of this; build it by hand after
+  changes to the client stack:
 
   ```sh
   . ~/export-esp.sh
@@ -59,4 +62,10 @@
   [rust-lang/rust#109417](https://github.com/rust-lang/rust/issues/109417).
   Verified on the pinned nightly.
 
-(`!` is stable as of Rust 1.100.)
+- `never_type` (in `tanuki-protocol`, with `stable_features` allowed): `!`
+  is stable since Rust 1.100, so on the pinned nightly the feature does
+  nothing, but the esp toolchain may be older. `impl Data for !` needs it,
+  and the interface macro names `!` as `tanuki::__private::Never` (an
+  alias defined there), so crates declaring interfaces don't need the
+  feature themselves. Drop both once the esp toolchain is on 1.100+ for
+  good.

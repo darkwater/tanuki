@@ -11,6 +11,11 @@ use crate::{
     MethodName, PathSegment, Payload, ProviderError, Type, Value, Variant,
 };
 
+/// `!`, for the `Event` of interfaces without events. Generated code names it through this
+/// alias, so the crates declaring interfaces don't need the `never_type` feature on compilers
+/// where `!` isn't stable yet.
+pub type Never = !;
+
 pub fn map<const N: usize>(entries: [(&'static str, Value); N]) -> Value {
     Value::Map(
         entries

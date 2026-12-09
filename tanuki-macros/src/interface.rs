@@ -171,7 +171,10 @@ impl Parts {
                 quote! { #event },
                 quote! { ::core::option::Option::Some(<#event as ::tanuki::Data>::describe()) },
             ),
-            None => (quote! { ! }, quote! { ::core::option::Option::None }),
+            None => (
+                quote! { ::tanuki::__private::Never },
+                quote! { ::core::option::Option::None },
+            ),
         };
         let descs = self.methods.iter().map(Method::description);
         let name_str = name.value();

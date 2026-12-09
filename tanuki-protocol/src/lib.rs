@@ -6,6 +6,13 @@
 #![no_std]
 // `Vec<u8>` encodes as bytes while other `Vec<T>` are lists; see docs/toolchain.md.
 #![feature(min_specialization)]
+// `!` is stable since Rust 1.100, but the esp (Xtensa) toolchain in use is older; see
+// docs/toolchain.md.
+#![feature(never_type)]
+#![allow(
+    stable_features,
+    reason = "never_type is stable on the pinned nightly but not on the esp toolchain"
+)]
 
 extern crate alloc;
 // The derive refers to this crate as `::tanuki`, like the facade crate re-exporting it.
