@@ -36,7 +36,7 @@ the decisions so far.
   the macros and the standard interfaces, all as `tanuki::..` (generated code
   refers to it as `::tanuki`)
 - `tanuki-interfaces/` — the `tanuki.*` standard interfaces (`tanuki.battery`,
-  `tanuki.volume`), reached as `tanuki::interfaces`
+  `tanuki.volume`, `tanuki.cover`), reached as `tanuki::interfaces`
 - `tanuki-inspector/` — egui inspector (entities, interfaces, properties; read-only),
   native and in the browser
 - `tanukid/` — server daemon: a synchronous core plus its owning task, the

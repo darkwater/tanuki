@@ -598,7 +598,7 @@ tanuki/             client facade: re-exports tanuki-client (which carries the p
 tanuki-client-core/ sans-io client state machine (no_std + alloc)
 tanuki-client/      async layer, Tokio and browser WebSocket transports, provide/serve, proxies, watch; re-exports protocol and macros
 tanuki-macros/      #[derive(Data)] and #[tanuki::interface], re-exported by tanuki
-tanuki-interfaces/  the tanuki.* interfaces (battery, volume), as tanuki::interfaces
+tanuki-interfaces/  the tanuki.* interfaces (battery, volume, cover), as tanuki::interfaces
 tanuki-inspector/   egui inspector, native and web (see Inspector)
 ```
 
@@ -1037,6 +1037,35 @@ shared `Percent` type for `level` fields, per-application volumes and output
 selection (ideas so far: `tanuki.audio_output` with a map of outputs and the
 selected one; a stream collection rather than entities, since streams are
 ephemeral and instances don't expire).
+
+```rust
+#[tanuki::interface("tanuki.cover")]
+pub mod cover {
+    pub struct Properties {
+        pub target: u8,             // percent closed (0 open, 100 closed) it heads for or rests at
+        pub position: Option<u8>,   // percent closed where it is, reported or estimated; None: unknown
+    }
+    pub trait Methods {
+        async fn set_target(&self, closed: u8);
+    }
+}
+```
+
+Something that covers an opening and moves between open and closed: blinds,
+curtains, shutters, garage doors. Percent *closed*, which reads naturally for
+all of them (Home Assistant counts the other way). `position` is optional
+because not every provider knows where the cover is (a one-way remote without
+travel times, a garage door without a sensor); one that estimates it says so
+in its own documentation. Moving is `position != target`. provider-iohome
+provides it for io-homecontrol blinds driven as a one-way remote, estimating
+`position` from travel times. Unhonourable targets (above 100, a position a
+two-state garage door can't do) are logged and ignored. A device that can
+only toggle without knowing its state doesn't fit.
+
+**Open:** `stop()`, left out of the first version: a one-way remote's stop is
+also "go to favourite position" on a resting blind, so a provider can only
+send it safely while it believes the cover is moving. Tilt (venetian slats)
+would be a separate interface.
 
 ## Entity metadata
 
