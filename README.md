@@ -31,8 +31,8 @@ the decisions so far.
 - `tanuki/` — the facade applications depend on: the client, the protocol,
   the macros and the standard interfaces, all as `tanuki::..` (generated code
   refers to it as `::tanuki`)
-- `tanuki-interfaces/` — the `tanuki.*` standard interfaces (so far
-  `tanuki.battery`), reached as `tanuki::interfaces`
+- `tanuki-interfaces/` — the `tanuki.*` standard interfaces (`tanuki.battery`,
+  `tanuki.volume`), reached as `tanuki::interfaces`
 - `tanuki-inspector/` — egui inspector (entities, interfaces, properties; read-only),
   native and in the browser
 - `tanukid/` — server daemon: a synchronous core plus its owning task, the

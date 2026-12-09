@@ -563,7 +563,7 @@ tanuki/             client facade: re-exports tanuki-client (which carries the p
 tanuki-client-core/ sans-io client state machine (no_std + alloc)
 tanuki-client/      async layer, Tokio and browser WebSocket transports, provide/serve, proxies, watch; re-exports protocol and macros
 tanuki-macros/      #[derive(Data)] and #[tanuki::interface], re-exported by tanuki
-tanuki-interfaces/  the tanuki.* interfaces (battery so far), as tanuki::interfaces
+tanuki-interfaces/  the tanuki.* interfaces (battery, volume), as tanuki::interfaces
 tanuki-inspector/   egui inspector, native and web (see Inspector)
 ```
 
@@ -933,6 +933,37 @@ pub mod battery {
 A phone's cron job pushes it with `curl` (`{"level": 80}`, `charging` left
 out); a laptop provides it from a long-running process; a widget watches
 `Selector::Any`.
+
+```rust
+#[tanuki::interface("tanuki.volume")]
+pub mod volume {
+    pub struct Properties {
+        pub level: u8,     // percent, 0..=100; 100 is the device's nominal maximum
+        pub muted: bool,   // muting keeps `level`; a device without mute reports false
+    }
+    pub trait Methods {
+        async fn set_level(&self, level: u8);
+        async fn set_muted(&self, muted: bool);
+    }
+}
+```
+
+An entity's main output volume (a TV's; a computer's selected output). One
+instance per entity means one volume per entity: other volumes are other
+entities (e.g. Bluetooth headphones) or a separate interface. provider-dlna
+provides it for a UPnP renderer. Requests a provider can't honour (above
+100, mute without mute, an unreachable device) are logged and ignored, per
+the no-partial-implementations rule; the properties keep reporting the truth.
+Relative steps (`volume up`) are a client-library convenience. A device that
+can only step (IR, HDMI-CEC keys) doesn't know its level and doesn't fit.
+
+**Open:** whether actuator methods should return a shared domain error (e.g.
+`DeviceError { Unreachable, Rejected }`) so callers can tell a failed request
+from one in flight; `tanuki.volume` is infallible for now. Also open: a
+shared `Percent` type for `level` fields, per-application volumes and output
+selection (ideas so far: `tanuki.audio_output` with a map of outputs and the
+selected one; a stream collection rather than entities, since streams are
+ephemeral and instances don't expire).
 
 ## Entity metadata
 
