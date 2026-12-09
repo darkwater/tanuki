@@ -14,6 +14,9 @@ critical-section = ["tanuki-client/critical-section", "tanuki-interfaces/critica
 tokio = ["std", "tanuki-client/tokio"]
 # `connect_web` and the browser WebSocket transport of `tanuki-client`.
 web = ["std", "tanuki-client/web"]
+# `connect_embassy` and the embassy-net WebSocket transport of
+# `tanuki-client`, for embedded targets.
+embassy = ["critical-section", "tanuki-client/embassy"]
 
 [dependencies]
 tanuki-client = { path = "../tanuki-client", default-features = false }

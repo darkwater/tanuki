@@ -43,6 +43,11 @@ jobs:
           cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
           cargo build -p tanuki --no-default-features --features critical-section --target riscv32imac-unknown-none-elf
           cargo clippy -p tanuki --no-default-features --features critical-section --target riscv32imac-unknown-none-elf -- -D warnings
+          cargo clippy -p tanuki --no-default-features --features embassy --target riscv32imac-unknown-none-elf -- -D warnings
+      - name: Embassy transport (on the host, over Tokio's TCP)
+        run: |
+          cargo clippy -p tanuki-client --features embassy --all-targets -- -D warnings
+          cargo test -p tanuki-client --features embassy
       - name: Builds with std but without a transport
         run: |
           cargo build -p tanuki-client --no-default-features --features std

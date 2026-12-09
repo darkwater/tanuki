@@ -913,10 +913,32 @@ refers to everything as `tanuki::..`, including `tanuki::interfaces::battery`.
   compile error. So `#[tanuki::interface]` and the typed client (proxies,
   `provide`, watches) work there unchanged. `provide` still asks for `Send`
   dispatch futures and a `Send + Sync` implementation (embassy-sync
-  primitives with a critical-section mutex are). **Next:** an Embassy
-  transport (`embassy` feature: a task owning the TCP socket and the
-  WebSocket framing, the transport being the channel pair to it, like the
-  browser's).
+  primitives with a critical-section mutex are).
+- Embassy transport (feature `embassy`), like the browser's: a future owns
+  the TCP socket and the WebSocket, and the transport the client sees is the
+  channel pair to it.
+
+  ```rust
+  pub struct EmbassyConfig { pub seed: u64, pub rx_buffer: usize, pub tx_buffer: usize,
+                             pub max_message: usize }   // EmbassyConfig::new(seed): 4 KiB, 4 KiB, 16 KiB
+  pub async fn connect_embassy(stack: Stack<'static>, url: &str, name: ClientName,
+      config: EmbassyConfig) -> Result<(Client, EmbassyConnection), EmbassyConnectError>;
+  pub struct EmbassyConnection { .. }   // Future<Output = Result<(), ConnectionError<SocketError>>>
+  ```
+
+  `connect_embassy` resolves the host, connects and does the handshake
+  before returning; `EmbassyConnection` runs the socket and the client's
+  `Connection` together and is `'static`, so it can be an Embassy task's
+  argument. Only `ws://` (no TLS). The TCP buffers are allocated for the
+  connection's lifetime. The WebSocket is `edge-ws` framing plus
+  `edge-http`'s key helpers over embassy-net's TCP halves: a reader and a
+  writer side by side, since a frame read can't be cancelled halfway. Pings
+  are answered; fragmented messages are reassembled up to `max_message`;
+  nothing received for 60 s (the server pings every 20 s) ends the socket
+  as `Silent`. The seed feeds a small PRNG for the key and the frame masks
+  (masks only matter to proxies). The feature pins embassy-net 0.9, and
+  tanuki's logs go through `log`. Reconnecting is the application's loop,
+  as everywhere (see below).
 
 ## Errors
 

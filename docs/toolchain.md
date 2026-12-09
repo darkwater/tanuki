@@ -22,7 +22,7 @@
 
   ```sh
   . ~/export-esp.sh
-  cargo +esp build -p tanuki --no-default-features --features critical-section \
+  cargo +esp build -p tanuki --no-default-features --features embassy \
     --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
   ```
 

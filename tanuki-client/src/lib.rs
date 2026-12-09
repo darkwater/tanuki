@@ -4,7 +4,8 @@
 //! [`Client`] plus the [`Connection`] future that drives it. Only the
 //! `tokio` feature (on by default: [`connect`], [`connect_spawned`], the
 //! WebSocket transport) needs a Tokio runtime; the `web` feature is its
-//! counterpart for browsers (`connect_web`, wasm32).
+//! counterpart for browsers (`connect_web`, wasm32), and the `embassy`
+//! feature for embedded targets (`connect_embassy`, over embassy-net).
 //!
 //! Without the `std` feature it is `no_std` + `alloc` and takes its locks
 //! from the `critical-section` crate (feature `critical-section`), for
@@ -25,6 +26,8 @@ extern crate std;
 mod callable;
 mod client;
 mod connection;
+#[cfg(feature = "embassy")]
+mod embassy;
 mod error;
 mod provide;
 mod provided;
@@ -39,6 +42,11 @@ mod ws;
 pub use callable::{__private_client, Callable};
 pub use client::Client;
 pub use connection::Connection;
+#[cfg(feature = "embassy")]
+pub use embassy::{
+    EmbassyConfig, EmbassyConnectError, EmbassyConnection, EmbassyTransport, HandshakeError,
+    SocketError, connect_embassy,
+};
 pub use error::{CallError, ConnectionError, RequestError};
 pub use provide::{Handles, Provided};
 pub use provided::{ProvidedState, RawProvided};
