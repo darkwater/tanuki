@@ -1,4 +1,4 @@
-use std::time::Duration;
+use core::time::Duration;
 
 use tanuki_protocol::{Data, EntityId, InstanceKey, Interface, InterfaceName, MethodName, Value};
 

@@ -26,7 +26,9 @@ the decisions so far.
   byte-frame transport, typed and raw calls, providing and watches (`watch`/`watch_raw`, with
   `.states()`), and the WebSocket `connect` (feature `tokio`, `ws://` and
   `wss://`) or `connect_web` (feature `web`, for browsers); also re-exports
-  the protocol and macros, so crates below the facade can generate interfaces
+  the protocol and macros, so crates below the facade can generate interfaces.
+  `no_std` + `alloc` without the `std` feature, with `critical-section`
+  for its locks instead (embedded), like `tanuki-interfaces` and `tanuki`
 - `tanuki-macros/` — proc macros: `#[derive(Data)]` and `#[interface]`
 - `tanuki/` — the facade applications depend on: the client, the protocol,
   the macros and the standard interfaces, all as `tanuki::..` (generated code
@@ -135,9 +137,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknown-none-elf
 cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
-cargo build -p tanuki-client --no-default-features
-cargo build -p tanuki --no-default-features
+cargo build -p tanuki --no-default-features --features critical-section --target riscv32imac-unknown-none-elf
+cargo clippy -p tanuki --no-default-features --features critical-section --target riscv32imac-unknown-none-elf -- -D warnings
+cargo build -p tanuki-client --no-default-features --features std
+cargo build -p tanuki --no-default-features --features std
 cargo build -p tanuki-inspector --target wasm32-unknown-unknown
 cargo clippy -p tanuki-inspector --target wasm32-unknown-unknown -- -D warnings
 (cd tanuki-inspector && trunk build --release --public-url /tanuki/)
+```
+
+By hand, since CI has no Xtensa toolchain (see `docs/toolchain.md`):
+
+```sh
+cargo +esp build -p tanuki --no-default-features --features critical-section \
+  --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
 ```

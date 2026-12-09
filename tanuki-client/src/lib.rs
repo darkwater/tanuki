@@ -6,12 +6,21 @@
 //! WebSocket transport) needs a Tokio runtime; the `web` feature is its
 //! counterpart for browsers (`connect_web`, wasm32).
 //!
+//! Without the `std` feature it is `no_std` + `alloc` and takes its locks
+//! from the `critical-section` crate (feature `critical-section`), for
+//! embedded targets.
+//!
 //! It also re-exports the protocol ([`tanuki_protocol`]) and the macros at its
 //! root, because the code `#[interface]` generates names everything through
 //! one crate called `tanuki`: the facade normally, and this crate in crates
 //! the facade itself depends on (`tanuki-interfaces` writes
 //! `extern crate tanuki_client as tanuki;`).
+#![no_std]
 #![feature(return_type_notation)]
+
+extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 mod callable;
 mod client;
@@ -20,6 +29,7 @@ mod error;
 mod provide;
 mod provided;
 mod routes;
+mod sync;
 mod watch;
 #[cfg(feature = "web")]
 mod web;

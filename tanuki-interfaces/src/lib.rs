@@ -2,6 +2,8 @@
 //! the interface macro takes the module as written. Their shapes grow as they
 //! are used. Reached as `tanuki::interfaces` through the facade.
 
+#![no_std]
+
 // The generated code names `::tanuki`; the facade can't be it here, because
 // the facade re-exports this crate.
 extern crate tanuki_client as tanuki;

@@ -2,7 +2,8 @@
 //! over `provide_prepared`, inferring the interfaces from a tuple of initial
 //! properties.
 
-use std::{marker::PhantomData, sync::Arc};
+use alloc::{sync::Arc, vec::Vec};
+use core::marker::PhantomData;
 
 use futures_util::{FutureExt, future::BoxFuture};
 use tanuki_protocol::{

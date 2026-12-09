@@ -5,30 +5,29 @@
 //! `Watch<on_off::Interface>` and `Update<on_off::Interface>` read as in the
 //! spec.
 
-use std::{
+use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
+use core::{
     fmt,
     marker::PhantomData,
     pin::Pin,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll, ready},
 };
 
+use async_channel::{Receiver, Sender, TryRecvError, TrySendError};
+use futures_channel::oneshot;
 use futures_util::Stream;
-use imbl::OrdMap;
 use tanuki_protocol::{
     Change, Data, EntityId, Instance, InstanceEntry, InstanceKey, Interface, InterfaceName, Query,
     Selector, SubscriptionId, Value,
 };
-use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, warn};
 
 use crate::{
     Client, RequestError,
     error::SendError,
     routes::{Request, Subscription},
+    sync::Mutex,
 };
 
 /// How many updates a watch buffers before it lags. Provisional.
@@ -104,15 +103,18 @@ impl<I: Interface> Decode for I {
     }
 }
 
-/// A set of instances. Cloning is O(1) and a change copies one path of the
-/// underlying persistent map, so held states stay valid and cheap.
+/// A set of instances. Cloning is O(1): clones share the map until one of
+/// them changes, which copies it (the entries, not the instances) if another
+/// clone, such as a state a consumer still holds, shares it.
 pub struct Instances<P, K = EntityId> {
-    map: OrdMap<K, Arc<Instance<P>>>,
+    map: Arc<BTreeMap<K, Arc<Instance<P>>>>,
 }
 
 impl<P, K: Ord + Clone> Instances<P, K> {
     pub(crate) fn new() -> Self {
-        Self { map: OrdMap::new() }
+        Self {
+            map: Arc::new(BTreeMap::new()),
+        }
     }
 
     pub(crate) fn insert(
@@ -120,11 +122,14 @@ impl<P, K: Ord + Clone> Instances<P, K> {
         key: K,
         instance: Arc<Instance<P>>,
     ) -> Option<Arc<Instance<P>>> {
-        self.map.insert(key, instance)
+        Arc::make_mut(&mut self.map).insert(key, instance)
     }
 
     pub(crate) fn remove(&mut self, key: &K) -> Option<Arc<Instance<P>>> {
-        self.map.remove(key)
+        if !self.map.contains_key(key) {
+            return None;
+        }
+        Arc::make_mut(&mut self.map).remove(key)
     }
 }
 
@@ -152,7 +157,7 @@ impl<P, K: Ord> Instances<P, K> {
 impl<P, K: Ord + Clone> FromIterator<(K, Arc<Instance<P>>)> for Instances<P, K> {
     fn from_iter<T: IntoIterator<Item = (K, Arc<Instance<P>>)>>(iter: T) -> Self {
         Self {
-            map: iter.into_iter().collect(),
+            map: Arc::new(iter.into_iter().collect()),
         }
     }
 }
@@ -258,7 +263,7 @@ pub(crate) enum Push {
 }
 
 impl Subscription {
-    pub(crate) fn new(sender: mpsc::Sender<Incoming>, lagged: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(sender: Sender<Incoming>, lagged: Arc<AtomicBool>) -> Self {
         Self {
             sender: Mutex::new(Some(sender)),
             lagged,
@@ -267,21 +272,30 @@ impl Subscription {
 
     /// Never waits. The connection calls this under the core's lock.
     pub(crate) fn push(&self, id: SubscriptionId, message: Incoming) -> Push {
-        let mut sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
+        self.sender
+            .with(|sender| self.push_locked(sender, id, message))
+    }
+
+    fn push_locked(
+        &self,
+        sender: &mut Option<Sender<Incoming>>,
+        id: SubscriptionId,
+        message: Incoming,
+    ) -> Push {
         let Some(channel) = sender.as_ref() else {
             debug!(%id, "ignoring a message for a subscription that is ending");
             return Push::Ignored;
         };
         match channel.try_send(message) {
             Ok(()) => Push::Delivered,
-            Err(mpsc::error::TrySendError::Full(_)) => {
+            Err(TrySendError::Full(_)) => {
                 warn!(%id, capacity = WATCH_CAPACITY, "a watch isn't consumed fast enough; ending it");
                 self.lagged.store(true, Ordering::SeqCst);
                 // Closes the channel: the watch drains it, then ends.
                 *sender = None;
                 Push::Lagged
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
+            Err(TrySendError::Closed(_)) => {
                 debug!(%id, "ignoring a message for a dropped watch");
                 *sender = None;
                 Push::Ignored
@@ -387,7 +401,7 @@ pub struct Watch<D: Decode> {
     client: Client,
     id: SubscriptionId,
     lagged: Arc<AtomicBool>,
-    receiver: mpsc::Receiver<Incoming>,
+    receiver: Pin<Box<Receiver<Incoming>>>,
     fold: Fold<D>,
     /// Whether the server may still hold the subscription.
     subscribed: bool,
@@ -423,7 +437,7 @@ impl<D: Decode> Stream for Watch<D> {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         while !this.ended {
-            match ready!(this.receiver.poll_recv(cx)) {
+            match ready!(this.receiver.as_mut().poll_next(cx)) {
                 Some(message) => {
                     if let Some(update) = this.fold.apply(message) {
                         return Poll::Ready(Some(Ok(update)));
@@ -444,24 +458,25 @@ impl<D: Decode> Drop for Watch<D> {
         if !self.subscribed {
             return;
         }
-        let mut guard = self.client.inner.lock();
-        let Some(core) = guard.as_mut() else {
-            return;
-        };
-        // Under the lock, like the connection's lag handling: if the
-        // connection already unsubscribed this watch, don't do it twice.
-        if self.lagged.load(Ordering::SeqCst) {
-            return;
-        }
         let id = self.id;
-        match core.unsubscribe(id, Request::Unsubscribe(id)) {
-            Ok(frame) => {
-                if self.client.outgoing.send(frame).is_err() {
-                    debug!(%id, "the connection is gone; not unsubscribing");
-                }
+        self.client.inner.with_core(|core| {
+            let Some(core) = core.as_mut() else {
+                return;
+            };
+            // Under the lock, like the connection's lag handling: if the
+            // connection already unsubscribed this watch, don't do it twice.
+            if self.lagged.load(Ordering::SeqCst) {
+                return;
             }
-            Err(error) => warn!(%id, %error, "couldn't send an unsubscribe request"),
-        }
+            match core.unsubscribe(id, Request::Unsubscribe(id)) {
+                Ok(frame) => {
+                    if self.client.outgoing.try_send(frame).is_err() {
+                        debug!(%id, "the connection is gone; not unsubscribing");
+                    }
+                }
+                Err(error) => warn!(%id, %error, "couldn't send an unsubscribe request"),
+            }
+        });
     }
 }
 
@@ -489,8 +504,7 @@ impl<D: Decode> Stream for States<D> {
             return Poll::Ready(Some(Err(end)));
         }
         // Applies everything queued and yields only if the state changed, so
-        // events and no-op changes don't repeat a state. Draining uses
-        // `try_recv`, which Tokio's cooperative budget can't cut short.
+        // events and no-op changes don't repeat a state.
         let mut changed = false;
         loop {
             match watch.receiver.try_recv() {
@@ -498,19 +512,19 @@ impl<D: Decode> Stream for States<D> {
                     changed |= watch.fold.apply_state(message);
                     continue;
                 }
-                Err(mpsc::error::TryRecvError::Disconnected) if changed => {
+                Err(TryRecvError::Closed) if changed => {
                     this.pending_end = Some(watch.end_reason());
                     break;
                 }
-                Err(mpsc::error::TryRecvError::Disconnected) => {
+                Err(TryRecvError::Closed) => {
                     watch.ended = true;
                     return Poll::Ready(Some(Err(watch.end_reason())));
                 }
-                Err(mpsc::error::TryRecvError::Empty) if changed => break,
-                Err(mpsc::error::TryRecvError::Empty) => {}
+                Err(TryRecvError::Empty) if changed => break,
+                Err(TryRecvError::Empty) => {}
             }
             // Nothing changed yet: wait for the next message.
-            match ready!(watch.receiver.poll_recv(cx)) {
+            match ready!(watch.receiver.as_mut().poll_next(cx)) {
                 Some(message) => changed |= watch.fold.apply_state(message),
                 None => {
                     watch.ended = true;
@@ -549,7 +563,7 @@ impl Client {
     }
 
     async fn watch_with<D: Decode>(&self, query: Query) -> Result<Watch<D>, RequestError> {
-        let (sender, receiver) = mpsc::channel(WATCH_CAPACITY);
+        let (sender, receiver) = async_channel::bounded(WATCH_CAPACITY);
         let lagged = Arc::new(AtomicBool::new(false));
         let subscription = Subscription::new(sender, lagged.clone());
         let (route, answer) = oneshot::channel();
@@ -576,7 +590,7 @@ impl Client {
             client: self.clone(),
             id,
             lagged,
-            receiver,
+            receiver: Box::pin(receiver),
             fold: Fold::new(),
             subscribed: true,
             ended: false,

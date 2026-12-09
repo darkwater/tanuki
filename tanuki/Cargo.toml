@@ -6,14 +6,18 @@ version.workspace = true
 
 [features]
 default = ["tokio"]
+# The standard library. Without it the crate is `no_std` + `alloc` and needs
+# `critical-section` (see tanuki-client).
+std = ["tanuki-client/std", "tanuki-interfaces/std"]
+critical-section = ["tanuki-client/critical-section", "tanuki-interfaces/critical-section"]
 # `connect` / `connect_spawned` and the WebSocket transport of `tanuki-client`.
-tokio = ["tanuki-client/tokio"]
+tokio = ["std", "tanuki-client/tokio"]
 # `connect_web` and the browser WebSocket transport of `tanuki-client`.
-web = ["tanuki-client/web"]
+web = ["std", "tanuki-client/web"]
 
 [dependencies]
 tanuki-client = { path = "../tanuki-client", default-features = false }
-tanuki-interfaces = { path = "../tanuki-interfaces" }
+tanuki-interfaces = { path = "../tanuki-interfaces", default-features = false }
 
 [dev-dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }

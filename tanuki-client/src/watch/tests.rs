@@ -1,6 +1,6 @@
 //! The fold, without a network.
 
-use std::sync::Arc;
+use alloc::{sync::Arc, vec};
 
 use tanuki_protocol::{Change, EntityId, InstanceEntry, InstanceKey, Provider, Timestamp, Value};
 

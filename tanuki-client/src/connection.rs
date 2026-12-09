@@ -1,22 +1,22 @@
-use std::{
+use alloc::{sync::Arc, vec::Vec};
+use core::{
     future::{Future, poll_fn},
-    pin::Pin,
-    sync::Arc,
+    pin::{Pin, pin},
     task::{Context, Poll},
 };
 
+use async_channel::Receiver;
 use futures_util::{
     FutureExt, Sink, SinkExt, Stream, StreamExt, future::BoxFuture, stream::FuturesUnordered,
 };
-use tanuki_client_core::{Event, ReceiveError};
+use tanuki_client_core::{ClientCore, Event, ReceiveError};
 use tanuki_protocol::{CallId, ProviderError, Value};
-use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
 use crate::{
     ConnectionError, ProvidedState,
     client::Inner,
-    routes::Request,
+    routes::{AsyncRoutes, Request},
     watch::{Incoming, Push},
 };
 
@@ -38,7 +38,7 @@ where
         transport: T,
         hello: Vec<u8>,
         inner: Arc<Inner>,
-        outgoing: mpsc::UnboundedReceiver<Vec<u8>>,
+        outgoing: Receiver<Vec<u8>>,
     ) -> Self {
         Self {
             future: run(transport, hello, inner, outgoing).boxed(),
@@ -67,13 +67,14 @@ async fn run<T, E>(
     mut transport: T,
     hello: Vec<u8>,
     inner: Arc<Inner>,
-    mut outgoing: mpsc::UnboundedReceiver<Vec<u8>>,
+    outgoing: Receiver<Vec<u8>>,
 ) -> Result<(), ConnectionError<E>>
 where
     T: Stream<Item = Result<Vec<u8>, E>> + Sink<Vec<u8>, Error = E> + Unpin,
 {
     let _teardown = Teardown(inner.clone());
-    let result = drive(&mut transport, hello, &inner, &mut outgoing).await;
+    let outgoing = pin!(outgoing);
+    let result = drive(&mut transport, hello, &inner, outgoing).await;
     // Fails pending requests and drops the running dispatches (`drive`'s
     // locals) before the sink is closed, which may take a while.
     inner.teardown();
@@ -93,7 +94,7 @@ async fn drive<T, E>(
     transport: &mut T,
     hello: Vec<u8>,
     inner: &Inner,
-    outgoing: &mut mpsc::UnboundedReceiver<Vec<u8>>,
+    mut outgoing: Pin<&mut Receiver<Vec<u8>>>,
 ) -> Result<(), ConnectionError<E>>
 where
     T: Stream<Item = Result<Vec<u8>, E>> + Sink<Vec<u8>, Error = E> + Unpin,
@@ -112,7 +113,7 @@ where
             for source in (0..3).map(|offset| (first + offset) % 3) {
                 let ready = match source {
                     0 => transport.poll_next_unpin(cx).map(Wake::Incoming),
-                    1 => outgoing.poll_recv(cx).map(Wake::Outgoing),
+                    1 => outgoing.as_mut().poll_next(cx).map(Wake::Outgoing),
                     _ => match running.poll_next_unpin(cx) {
                         Poll::Ready(Some((call, result))) => {
                             Poll::Ready(Wake::Finished(call, result))
@@ -151,12 +152,10 @@ where
             }
             Wake::Outgoing(Some(frame)) => send(transport, frame).await?,
             Wake::Finished(call, result) => {
-                let returned = {
-                    let mut guard = inner.lock();
-                    let Some(core) = guard.as_mut() else {
-                        return Err(ConnectionError::Closed);
-                    };
-                    core.ret(call, result)
+                let Some(returned) =
+                    inner.with_core(|core| core.as_mut().map(|core| core.ret(call, result)))
+                else {
+                    return Err(ConnectionError::Closed);
                 };
                 if let Some(error) = returned.replaced {
                     warn!(%call, %error, "a call's result couldn't be sent; answered TooLarge instead");
@@ -187,10 +186,17 @@ struct Invoke {
 /// Processes one frame under the core's lock. A call to serve is returned so
 /// the caller can start it with the lock released.
 fn receive<E>(inner: &Inner, frame: &[u8]) -> Result<Option<Invoke>, ConnectionError<E>> {
-    let mut guard = inner.lock();
-    let Some(core) = guard.as_mut() else {
-        return Err(ConnectionError::Closed);
-    };
+    inner.with_core(|core| match core.as_mut() {
+        None => Err(ConnectionError::Closed),
+        Some(core) => receive_locked(inner, core, frame),
+    })
+}
+
+fn receive_locked<E>(
+    inner: &Inner,
+    core: &mut ClientCore<AsyncRoutes>,
+    frame: &[u8],
+) -> Result<Option<Invoke>, ConnectionError<E>> {
     let mut lagged = None;
     let event = core.receive(frame).map_err(|error| match error {
         ReceiveError::Decode(error) => ConnectionError::Decode(error),
@@ -238,7 +244,7 @@ fn receive<E>(inner: &Inner, frame: &[u8]) -> Result<Option<Invoke>, ConnectionE
         }
         Event::Revoked { provided, key, by } => {
             info!(%key, %by, "the instance was taken over");
-            provided.state.send_replace(ProvidedState::Revoked { by });
+            provided.state.set(ProvidedState::Revoked { by });
         }
         Event::Snapshot {
             subscription,

@@ -735,7 +735,14 @@ refers to everything as `tanuki::..`, including `tanuki::interfaces::battery`.
 - Inside the async layer, the core sits in `Mutex<Option<ClientCore<..>>>`
   (`None` once disconnected) and is never locked across an `.await`.
   Requests are built under the lock and sent to the connection through a
-  channel; channels come from `tokio::sync`, which needs no Tokio runtime.
+  channel. The async layer is `no_std` + `alloc` (see the embedded
+  requirement below), so nothing in it needs std or a runtime: channels come
+  from `async-channel` (oneshots from `futures-channel`), latest-value cells
+  (`closed()`, a handle's provider state) are a mutex plus an
+  `event-listener` event, and the lock is std's mutex with the `std`
+  feature, a critical section (the `critical-section` crate) without it. The
+  lock is only reached through a closure, so no guard can be held across an
+  `.await`.
 
   `provide` keeps an `Arc` of the implementation to serve incoming calls and
   returns another to the caller, who is free to use the handles in it for
@@ -838,9 +845,11 @@ refers to everything as `tanuki::..`, including `tanuki::interfaces::battery`.
   `updated_at`, provider): untyped on the wire and in the server, typed in
   watches.
 - `Instances<P>` is our own type, so its storage stays an implementation
-  detail: an `imbl::OrdMap<EntityId, Arc<Instance<P>>>` (persistent map;
-  cloning is O(1), a change copies one root-to-leaf path even while a
-  consumer holds older states). Unchanged properties are never cloned.
+  detail: an `Arc<BTreeMap<EntityId, Arc<Instance<P>>>>`, copied on write
+  (`Arc::make_mut`). Cloning is O(1); a change copies the map's entries (not
+  the instances) only while a consumer still holds an older state, which is
+  cheap at the scale of a home. Unchanged properties are never cloned. (It
+  was an `imbl::OrdMap`, a persistent map, which needs std.)
 
   ```rust
   impl<P> Instances<P> {
@@ -896,11 +905,18 @@ refers to everything as `tanuki::..`, including `tanuki::interfaces::battery`.
   expected to check shapes eventually, which makes this rare.
   **Idea (user):** a global logging system for this kind of issue (bad data,
   misbehaving providers), visible beyond the client's own log.
-- **Requirement, design open:** the client must eventually be usable on
-  embedded devices such as an ESP32. Likely `no_std` + `alloc` with a dedicated
-  Embassy task, and/or relatively ergonomic low-level primitives. Keep
-  `tanuki-protocol` `no_std` + `alloc` compatible, and don't tie the client's
-  core logic to Tokio where avoiding it is cheap.
+- **Requirement:** the client is usable on embedded devices such as an
+  ESP32. The whole client stack (`tanuki-protocol`, `tanuki-client-core`,
+  `tanuki-client`, `tanuki-interfaces` and the `tanuki` facade) is `no_std` +
+  `alloc` without the `std` feature, with the `critical-section` feature
+  for its locks instead (std's otherwise); building with neither is a
+  compile error. So `#[tanuki::interface]` and the typed client (proxies,
+  `provide`, watches) work there unchanged. `provide` still asks for `Send`
+  dispatch futures and a `Send + Sync` implementation (embassy-sync
+  primitives with a critical-section mutex are). **Next:** an Embassy
+  transport (`embassy` feature: a task owning the TCP socket and the
+  WebSocket framing, the transport being the channel pair to it, like the
+  browser's).
 
 ## Errors
 

@@ -1,16 +1,15 @@
-use std::{
-    future::pending,
-    sync::{Arc, Mutex, PoisonError},
-};
+use alloc::{sync::Arc, vec::Vec};
+use core::future::pending;
 
+use async_channel::Sender;
 use tanuki_client_core::{ClientCore, FrameError};
 use tanuki_protocol::{ClientName, InstanceKey, Value};
-use tokio::sync::watch;
 use tracing::warn;
 
 use crate::{
     Client,
     routes::{AsyncRoutes, Request},
+    sync::{Latest, Mutex},
 };
 
 /// What this client knows about its role as an instance's provider. Best
@@ -40,16 +39,12 @@ impl Hold {
         Self(Arc::new(Mutex::new(Some(Vec::new()))))
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Vec<Vec<u8>>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Hands the held frames to the connection. Call it under the core's
     /// lock, right after queueing the `Provide` frames, so nothing slips in
     /// between.
-    pub(crate) fn release(&self, outgoing: &tokio::sync::mpsc::UnboundedSender<Vec<u8>>) {
-        for frame in self.lock().take().unwrap_or_default() {
-            if outgoing.send(frame).is_err() {
+    pub(crate) fn release(&self, outgoing: &Sender<Vec<u8>>) {
+        for frame in self.0.with(Option::take).unwrap_or_default() {
+            if outgoing.try_send(frame).is_err() {
                 warn!("dropping a held message: the connection has ended");
             }
         }
@@ -58,7 +53,7 @@ impl Hold {
     /// The `provide` failed: nothing was sent, so the held frames mean
     /// nothing either.
     pub(crate) fn discard(&self) {
-        let dropped = self.lock().take().map_or(0, |frames| frames.len());
+        let dropped = self.0.with(Option::take).map_or(0, |frames| frames.len());
         if dropped > 0 {
             warn!(dropped, "dropping messages queued while providing failed");
         }
@@ -73,7 +68,7 @@ impl Hold {
 pub struct RawProvided {
     client: Client,
     key: InstanceKey,
-    state: Arc<watch::Sender<ProvidedState>>,
+    state: Arc<Latest<ProvidedState>>,
     hold: Hold,
 }
 
@@ -83,12 +78,12 @@ impl RawProvided {
         Self {
             client,
             key,
-            state: Arc::new(watch::channel(ProvidedState::Online).0),
+            state: Arc::new(Latest::new(ProvidedState::Online)),
             hold,
         }
     }
 
-    pub(crate) fn state_sender(&self) -> &Arc<watch::Sender<ProvidedState>> {
+    pub(crate) fn state_sender(&self) -> &Arc<Latest<ProvidedState>> {
         &self.state
     }
 
@@ -99,7 +94,7 @@ impl RawProvided {
 
     #[must_use]
     pub fn state(&self) -> ProvidedState {
-        self.state.borrow().clone()
+        self.state.get()
     }
 
     /// Replaces the properties. Needs `Online`.
@@ -157,15 +152,14 @@ impl RawProvided {
     /// Resolves when another client takes this instance over; stays pending
     /// otherwise.
     pub async fn revoked(&self) -> ClientName {
-        let mut state = self.state.subscribe();
-        if let Ok(state) = state
+        let state = self
+            .state
             .wait_for(|state| matches!(state, ProvidedState::Revoked { .. }))
-            .await
-            && let ProvidedState::Revoked { by } = &*state
-        {
-            return by.clone();
+            .await;
+        if let ProvidedState::Revoked { by } = state {
+            return by;
         }
-        // The sender lives as long as this handle, so this isn't reached.
+        // `wait_for` only returns a revoked state.
         pending().await
     }
 
@@ -184,12 +178,29 @@ impl RawProvided {
         ) -> Result<Vec<u8>, FrameError>,
     ) {
         let key = &self.key;
-        let mut guard = self.client.inner.lock();
-        let Some(core) = guard.as_mut() else {
-            warn!(%key, operation, "dropping the message: the connection has ended");
-            return;
-        };
-        let state = self.state.borrow().clone();
+        self.client.inner.with_core(|core| {
+            let Some(core) = core.as_mut() else {
+                warn!(%key, operation, "dropping the message: the connection has ended");
+                return;
+            };
+            self.queue_locked(core, operation, allowed, after, build);
+        });
+    }
+
+    fn queue_locked(
+        &self,
+        core: &mut ClientCore<AsyncRoutes>,
+        operation: &'static str,
+        allowed: impl FnOnce(&ProvidedState) -> bool,
+        after: Option<ProvidedState>,
+        build: impl FnOnce(
+            &mut ClientCore<AsyncRoutes>,
+            InstanceKey,
+            Request,
+        ) -> Result<Vec<u8>, FrameError>,
+    ) {
+        let key = &self.key;
+        let state = self.state.get();
         if !allowed(&state) {
             warn!(%key, operation, ?state, "dropping the message: not allowed in this state");
             return;
@@ -201,21 +212,19 @@ impl RawProvided {
         match build(core, key.clone(), route) {
             Ok(frame) => {
                 // The hold is only taken under the core's lock, held here.
-                let mut held = self.hold.lock();
-                let sent = match held.as_mut() {
+                let sent = self.hold.0.with(|held| match held.as_mut() {
                     Some(held) => {
                         held.push(frame);
                         true
                     }
-                    None => self.client.outgoing.send(frame).is_ok(),
-                };
-                drop(held);
+                    None => self.client.outgoing.try_send(frame).is_ok(),
+                });
                 if !sent {
                     warn!(%key, operation, "dropping the message: the connection has ended");
                     return;
                 }
                 if let Some(after) = after {
-                    self.state.send_replace(after);
+                    self.state.set(after);
                 }
             }
             Err(FrameError::TooLarge { size }) => {

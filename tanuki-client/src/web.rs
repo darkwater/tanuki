@@ -7,9 +7,14 @@
 //! that task.
 
 use std::{
+    boxed::Box,
     pin::{Pin, pin},
+    string::{String, ToString},
     task::{Context, Poll},
+    vec::Vec,
 };
+
+use async_channel::{Receiver, Sender};
 
 use futures_util::{
     Sink, SinkExt, Stream, StreamExt,
@@ -18,7 +23,6 @@ use futures_util::{
 use gloo_net::websocket::{Message, futures::WebSocket};
 use tanuki_client_core::FrameError;
 use tanuki_protocol::ClientName;
-use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::{Client, Connection, ConnectionError};
@@ -39,17 +43,20 @@ pub enum WebConnectError {
     Hello(#[from] FrameError),
 }
 
+/// What the socket task hands the transport: a frame, or why it ended.
+type Received = Result<Vec<u8>, BrowserSocketError>;
+
 /// Byte frames over a browser WebSocket, through the task that owns it.
 pub struct BrowserTransport {
-    incoming: mpsc::UnboundedReceiver<Result<Vec<u8>, BrowserSocketError>>,
-    outgoing: mpsc::UnboundedSender<Vec<u8>>,
+    incoming: Pin<Box<Receiver<Received>>>,
+    outgoing: Sender<Vec<u8>>,
 }
 
 impl Stream for BrowserTransport {
     type Item = Result<Vec<u8>, BrowserSocketError>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.incoming.poll_recv(cx)
+        self.incoming.as_mut().poll_next(cx)
     }
 }
 
@@ -62,7 +69,7 @@ impl Sink<Vec<u8>> for BrowserTransport {
 
     fn start_send(self: Pin<&mut Self>, frame: Vec<u8>) -> Result<(), Self::Error> {
         self.outgoing
-            .send(frame)
+            .try_send(frame)
             .map_err(|_| BrowserSocketError::WebSocket("the socket task has ended".into()))
     }
 
@@ -77,11 +84,7 @@ impl Sink<Vec<u8>> for BrowserTransport {
 
 /// Owns the socket until it ends or the transport is dropped; dropping the
 /// socket closes it. The error, if any, is the last thing the transport yields.
-async fn pump(
-    mut socket: WebSocket,
-    mut outgoing: mpsc::UnboundedReceiver<Vec<u8>>,
-    incoming: mpsc::UnboundedSender<Result<Vec<u8>, BrowserSocketError>>,
-) {
+async fn pump(mut socket: WebSocket, outgoing: Receiver<Vec<u8>>, incoming: Sender<Received>) {
     loop {
         let event = {
             let next_outgoing = pin!(outgoing.recv());
@@ -92,14 +95,15 @@ async fn pump(
             }
         };
         let received = match event {
-            Either::Left(Some(frame)) => {
+            Either::Left(Ok(frame)) => {
                 if let Err(error) = socket.send(Message::Bytes(frame)).await {
-                    let _ = incoming.send(Err(BrowserSocketError::WebSocket(error.to_string())));
+                    let _ =
+                        incoming.try_send(Err(BrowserSocketError::WebSocket(error.to_string())));
                     return;
                 }
                 continue;
             }
-            Either::Left(None) => {
+            Either::Left(Err(_)) => {
                 debug!("the transport was dropped; closing the socket");
                 return;
             }
@@ -112,7 +116,7 @@ async fn pump(
             Some(Err(error)) => Err(BrowserSocketError::WebSocket(error.to_string())),
         };
         let failed = item.is_err();
-        if incoming.send(item).is_err() || failed {
+        if incoming.try_send(item).is_err() || failed {
             return;
         }
     }
@@ -127,10 +131,10 @@ async fn pump(
 pub fn connect_web(url: &str, name: ClientName) -> Result<Client, WebConnectError> {
     let socket =
         WebSocket::open(url).map_err(|error| WebConnectError::WebSocket(error.to_string()))?;
-    let (outgoing_sender, outgoing) = mpsc::unbounded_channel();
-    let (incoming_sender, incoming) = mpsc::unbounded_channel();
+    let (outgoing_sender, outgoing) = async_channel::unbounded();
+    let (incoming_sender, incoming) = async_channel::unbounded();
     let transport = BrowserTransport {
-        incoming,
+        incoming: Box::pin(incoming),
         outgoing: outgoing_sender,
     };
     let (client, connection): (Client, Connection<BrowserTransport>) =

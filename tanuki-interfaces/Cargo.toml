@@ -4,6 +4,12 @@ description = "The tanuki.* standard interfaces"
 edition.workspace = true
 version.workspace = true
 
+[features]
+default = ["std"]
+# As in tanuki-client: one of them is needed.
+std = ["tanuki-client/std"]
+critical-section = ["tanuki-client/critical-section"]
+
 [dependencies]
 tanuki-client = { path = "../tanuki-client", default-features = false }
 

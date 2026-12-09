@@ -5,11 +5,25 @@
   from `nightly-2026-10-01` (the previous incarnation's known-good pin) on
   2026-12-08 with no code changes needed; upgrade deliberately.
 - Extra target: `riscv32imac-unknown-none-elf` (ESP32-C6 class), used to check
-  that `tanuki-protocol` and `tanuki-client-core` build as `no_std` + `alloc`:
+  that the client stack builds as `no_std` + `alloc`:
 
   ```sh
   cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknown-none-elf
   cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
+  cargo build -p tanuki --no-default-features --features critical-section --target riscv32imac-unknown-none-elf
+  ```
+
+- Xtensa ESP32s (the original ESP32, S2, S3) need the esp-rs fork of Rust,
+  installed with `espup` as the `esp` toolchain, not the pinned nightly. It
+  trails upstream: `esp` 1.100.0.0 (rustc 1.100.0-nightly, 2026-11-16) is
+  the first that builds the client stack (`!` became stable in 1.100), so
+  code reached from `tanuki` must stay within what 1.100 offers. CI can't
+  check this; build it by hand after changes to the client stack:
+
+  ```sh
+  . ~/export-esp.sh
+  cargo +esp build -p tanuki --no-default-features --features critical-section \
+    --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
   ```
 
   Chips without atomic instructions (e.g. ESP32-C3, `riscv32imc`) need the

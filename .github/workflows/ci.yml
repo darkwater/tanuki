@@ -41,9 +41,11 @@ jobs:
         run: |
           cargo build -p tanuki-protocol --no-default-features --target riscv32imac-unknown-none-elf
           cargo build -p tanuki-client-core --target riscv32imac-unknown-none-elf
-      - name: Builds without default features
+          cargo build -p tanuki --no-default-features --features critical-section --target riscv32imac-unknown-none-elf
+          cargo clippy -p tanuki --no-default-features --features critical-section --target riscv32imac-unknown-none-elf -- -D warnings
+      - name: Builds with std but without a transport
         run: |
-          cargo build -p tanuki-client --no-default-features
-          cargo build -p tanuki --no-default-features
+          cargo build -p tanuki-client --no-default-features --features std
+          cargo build -p tanuki --no-default-features --features std
       - name: Inspector for the browser (wasm32)
         run: cargo build -p tanuki-inspector --target wasm32-unknown-unknown
